@@ -4,7 +4,7 @@ import React, { useEffect, useRef, useState } from "react";
 
 // Client-side global cover request scheduler:
 // Limits cover fetches to 2 at a time with a small 60ms spacing so Google Drive is never flooded.
-const MAX_CONCURRENT_COVERS = 2;
+const MAX_CONCURRENT_COVERS = 3;
 let activeCovers = 0;
 const coverCache = new Map<string, string>();
 const coverTaskQueue: Array<() => void> = [];
@@ -36,10 +36,8 @@ function enqueueCoverFetch(url: string): Promise<string | null> {
       } catch {
         resolve(null);
       } finally {
-        setTimeout(() => {
-          activeCovers = Math.max(0, activeCovers - 1);
-          runNextCoverTask();
-        }, 60);
+        activeCovers = Math.max(0, activeCovers - 1);
+        runNextCoverTask();
       }
     };
 
