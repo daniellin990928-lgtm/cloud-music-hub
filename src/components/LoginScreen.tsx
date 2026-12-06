@@ -13,9 +13,17 @@ export function LoginScreen({ passkeyCount, onSuccess }: LoginScreenProps) {
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [passkeyLoading, setPasskeyLoading] = useState(false);
+  const [webAuthnSupported, setWebAuthnSupported] = useState(true);
   const [showPasswordForm, setShowPasswordForm] = useState(passkeyCount === 0);
   const [error, setError] = useState<string | null>(null);
   const autoTriggeredRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof window !== "undefined" && !window.PublicKeyCredential) {
+      setWebAuthnSupported(false);
+      setShowPasswordForm(true);
+    }
+  }, []);
 
   const handlePasskeyLogin = useCallback(async () => {
     setPasskeyLoading(true);
@@ -50,9 +58,14 @@ export function LoginScreen({ passkeyCount, onSuccess }: LoginScreenProps) {
     }
   }, [onSuccess]);
 
-  // Automatically prompt Passkey authorization if at least one passkey is registered
+  // Automatically prompt Passkey authorization if supported and at least one passkey is registered
   useEffect(() => {
-    if (passkeyCount > 0 && !autoTriggeredRef.current) {
+    if (
+      passkeyCount > 0 &&
+      typeof window !== "undefined" &&
+      Boolean(window.PublicKeyCredential) &&
+      !autoTriggeredRef.current
+    ) {
       autoTriggeredRef.current = true;
       handlePasskeyLogin();
     }
@@ -96,24 +109,26 @@ export function LoginScreen({ passkeyCount, onSuccess }: LoginScreenProps) {
         </div>
 
         {/* Primary: Passkey Biometric Login */}
-        <button
-          type="button"
-          className="primary-btn full-width"
-          onClick={handlePasskeyLogin}
-          disabled={passkeyLoading}
-          style={{ padding: "12px 16px" }}
-        >
-          {passkeyLoading ? (
-            <Loader2 size={18} className="spin" />
-          ) : (
-            <Fingerprint size={19} />
-          )}
-          <span>
-            {passkeyLoading
-              ? "等待密碼金鑰授權..."
-              : "使用密碼金鑰登入 (Face ID / 指紋)"}
-          </span>
-        </button>
+        {webAuthnSupported && (
+          <button
+            type="button"
+            className="primary-btn full-width"
+            onClick={handlePasskeyLogin}
+            disabled={passkeyLoading}
+            style={{ padding: "12px 16px" }}
+          >
+            {passkeyLoading ? (
+              <Loader2 size={18} className="spin" />
+            ) : (
+              <Fingerprint size={19} />
+            )}
+            <span>
+              {passkeyLoading
+                ? "等待密碼金鑰授權..."
+                : "使用密碼金鑰登入 (Face ID / 指紋)"}
+            </span>
+          </button>
+        )}
 
         {error && <div className="error-banner">{error}</div>}
 
