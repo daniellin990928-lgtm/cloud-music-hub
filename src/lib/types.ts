@@ -28,6 +28,12 @@ export interface Playlist {
   createdAt: string;
 }
 
+export interface DriveFolder {
+  id: string;
+  name: string;
+  path: string;
+}
+
 export interface LibraryCatalog {
   tracks: Track[];
   playlists: Playlist[];

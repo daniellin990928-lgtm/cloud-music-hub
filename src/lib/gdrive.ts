@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { Track } from "./types";
+import { DriveFolder, Track } from "./types";
 
 const AUDIO_EXTENSIONS = new Set([
   "flac",
@@ -217,9 +217,13 @@ function cleanTitle(name: string): string {
     .trim();
 }
 
-export async function listGDriveTracks(): Promise<Track[]> {
+export async function listGDriveLibrary(): Promise<{
+  tracks: Track[];
+  folders: DriveFolder[];
+}> {
   const rootId = process.env.GOOGLE_DRIVE_FOLDER_ID!.trim();
   const tracks: Track[] = [];
+  const folders: DriveFolder[] = [];
 
   // BFS through folders (max depth 3 to keep scanning fast)
   const queue: Array<{ folderId: string; pathParts: string[] }> = [
@@ -236,10 +240,16 @@ export async function listGDriveTracks(): Promise<Track[]> {
 
     for (const file of children) {
       if (file.mimeType === "application/vnd.google-apps.folder") {
+        const nextParts = [...current.pathParts, file.name];
+        folders.push({
+          id: file.id,
+          name: file.name,
+          path: nextParts.join("/"),
+        });
         if (current.pathParts.length < 3) {
           queue.push({
             folderId: file.id,
-            pathParts: [...current.pathParts, file.name],
+            pathParts: nextParts,
           });
         }
         continue;
@@ -302,6 +312,11 @@ export async function listGDriveTracks(): Promise<Track[]> {
     }
   }
 
+  return { tracks, folders };
+}
+
+export async function listGDriveTracks(): Promise<Track[]> {
+  const { tracks } = await listGDriveLibrary();
   return tracks;
 }
 
@@ -417,6 +432,35 @@ export async function trashGDriveFile(fileId: string): Promise<void> {
   if (!res.ok) {
     const text = await res.text();
     throw new Error(`刪除失敗 (${res.status}): ${text}`);
+  }
+}
+
+export async function renameGDriveFolder(
+  folderId: string,
+  newName: string
+): Promise<void> {
+  const cleanName = newName.trim();
+  if (!cleanName) {
+    throw new Error("資料夾名稱不可為空");
+  }
+  const allowed = await isFileInsideRootFolder(folderId);
+  if (!allowed) {
+    throw new Error("安全拒絕：該資料夾不屬於指定的音樂資料夾，禁止修改");
+  }
+
+  const res = await gdriveFetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+      folderId
+    )}?supportsAllDrives=true`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json; charset=UTF-8" },
+      body: JSON.stringify({ name: cleanName }),
+    }
+  );
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`重新命名失敗 (${res.status}): ${text}`);
   }
 }
 

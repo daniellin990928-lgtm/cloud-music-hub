@@ -8,6 +8,7 @@ import {
   Play,
   SkipBack,
   SkipForward,
+  Star,
 } from "lucide-react";
 import { formatDuration, getActiveLyricIndex, parseLyrics } from "@/lib/lyrics";
 import { Track } from "@/lib/types";
@@ -18,6 +19,8 @@ interface DynamicIslandProps {
   currentTime: number;
   duration: number;
   storageMode: "r2" | "local" | "gdrive";
+  isFavorite?: boolean;
+  onToggleFavorite?: () => void;
   onTogglePlay: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -31,6 +34,8 @@ export function DynamicIsland({
   currentTime,
   duration,
   storageMode,
+  isFavorite = false,
+  onToggleFavorite,
   onTogglePlay,
   onPrev,
   onNext,
@@ -102,6 +107,21 @@ export function DynamicIsland({
               <span />
               <span />
             </div>
+            {onToggleFavorite && (
+              <button
+                type="button"
+                className="island-icon-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleFavorite();
+                }}
+                aria-label={isFavorite ? "取消我的最愛" : "加入我的最愛"}
+                title={isFavorite ? "取消我的最愛" : "加入我的最愛"}
+                style={{ color: isFavorite ? "#f59e0b" : undefined }}
+              >
+                <Star size={14} fill={isFavorite ? "#f59e0b" : "none"} />
+              </button>
+            )}
             <button
               type="button"
               className="island-icon-btn"
@@ -132,6 +152,18 @@ export function DynamicIsland({
                 </div>
               </div>
               <div className="island-exp-actions">
+                {onToggleFavorite && (
+                  <button
+                    type="button"
+                    className="island-icon-btn"
+                    onClick={onToggleFavorite}
+                    title={isFavorite ? "取消我的最愛" : "加入我的最愛"}
+                    aria-label={isFavorite ? "取消我的最愛" : "加入我的最愛"}
+                    style={{ color: isFavorite ? "#f59e0b" : undefined }}
+                  >
+                    <Star size={15} fill={isFavorite ? "#f59e0b" : "none"} />
+                  </button>
+                )}
                 <button
                   type="button"
                   className="island-icon-btn"

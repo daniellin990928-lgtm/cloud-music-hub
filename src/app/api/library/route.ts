@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isAdminProtected, verifyAdminRequest } from "@/lib/auth";
-import { canGDriveUpload, isGDriveConfigured, listGDriveTracks } from "@/lib/gdrive";
+import { readFavorites } from "@/lib/favorites";
+import { canGDriveUpload, isGDriveConfigured, listGDriveLibrary } from "@/lib/gdrive";
 import { isR2Configured, readCatalog, writeCatalog } from "@/lib/storage";
 import { Playlist } from "@/lib/types";
 
@@ -9,10 +10,14 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "請先登入" }, { status: 401 });
   }
   try {
+    const favorites = await readFavorites().catch(() => []);
+
     if (isGDriveConfigured()) {
-      const tracks = await listGDriveTracks();
+      const { tracks, folders } = await listGDriveLibrary();
       return NextResponse.json({
         tracks,
+        folders,
+        favorites,
         playlists: [],
         updatedAt: new Date().toISOString(),
         storageMode: "gdrive",
@@ -24,6 +29,8 @@ export async function GET(req: NextRequest) {
     const catalog = await readCatalog();
     return NextResponse.json({
       tracks: catalog.tracks,
+      folders: [],
+      favorites,
       playlists: catalog.playlists,
       updatedAt: catalog.updatedAt,
       storageMode: isR2Configured() ? "r2" : "local",

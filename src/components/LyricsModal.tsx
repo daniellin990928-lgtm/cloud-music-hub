@@ -13,6 +13,7 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  Star,
   Upload,
 } from "lucide-react";
 import { formatDuration, getActiveLyricIndex, parseLyrics } from "@/lib/lyrics";
@@ -27,6 +28,8 @@ interface LyricsModalProps {
   shuffle: boolean;
   repeatMode: RepeatMode;
   spectralCutoffKhz?: number | null;
+  isFavorite?: boolean;
+  onToggleFavorite?: () => void;
   onClose: () => void;
   onTogglePlay: () => void;
   onPrev: () => void;
@@ -46,6 +49,8 @@ export function LyricsModal({
   shuffle,
   repeatMode,
   spectralCutoffKhz,
+  isFavorite = false,
+  onToggleFavorite,
   onClose,
   onTogglePlay,
   onPrev,
@@ -156,7 +161,18 @@ export function LyricsModal({
             <span>返回音樂庫</span>
           </button>
 
-          <div className="lyrics-topbar-actions">
+          <div className="lyrics-topbar-actions" style={{ display: "flex", gap: 8 }}>
+            {onToggleFavorite && (
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={onToggleFavorite}
+                style={{ color: isFavorite ? "#f59e0b" : undefined }}
+              >
+                <Star size={16} fill={isFavorite ? "#f59e0b" : "none"} />
+                <span>{isFavorite ? "已加最愛" : "加入最愛"}</span>
+              </button>
+            )}
             <button
               type="button"
               className="ghost-btn"

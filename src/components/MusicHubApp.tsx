@@ -5,6 +5,7 @@ import { startRegistration } from "@simplewebauthn/browser";
 import {
   ChevronRight,
   Disc3,
+  Edit3,
   Fingerprint,
   Folder,
   FolderPlus,
@@ -18,21 +19,24 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  Star,
   Trash2,
   Upload,
   User,
 } from "lucide-react";
 import { formatDuration } from "@/lib/lyrics";
-import { Playlist, RepeatMode, Track } from "@/lib/types";
+import { DriveFolder, Playlist, RepeatMode, Track } from "@/lib/types";
 import { DynamicIsland } from "./DynamicIsland";
 import { LoginScreen } from "./LoginScreen";
 import { LyricsModal } from "./LyricsModal";
 import { UploadModal } from "./UploadModal";
 
-type ActiveTab = "tracks" | "folders" | "albums" | "artists" | "playlists";
+type ActiveTab = "tracks" | "favorites" | "folders" | "albums" | "artists" | "playlists";
 
 export function MusicHubApp() {
   const [tracks, setTracks] = useState<Track[]>([]);
+  const [folders, setFolders] = useState<DriveFolder[]>([]);
+  const [favoriteIds, setFavoriteIds] = useState<string[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [storageMode, setStorageMode] = useState<"r2" | "local" | "gdrive">("local");
   const [gdriveCanUpload, setGdriveCanUpload] = useState(false);
@@ -114,6 +118,8 @@ export function MusicHubApp() {
           cache[t.id] ? { ...t, ...cache[t.id] } : t
         );
         setTracks(merged);
+        setFolders(data.folders || []);
+        setFavoriteIds(data.favorites || []);
         setPlaylists(data.playlists || []);
         setStorageMode(data.storageMode || "local");
         setGdriveCanUpload(Boolean(data.gdriveCanUpload));
@@ -500,8 +506,26 @@ export function MusicHubApp() {
 
   const folderView = useMemo(() => {
     const prefix = currentFolderPath ? `${currentFolderPath}/` : "";
-    const subfolderMap = new Map<string, { name: string; fullPath: string; count: number }>();
+    const subfolderMap = new Map<
+      string,
+      { id?: string; name: string; fullPath: string; count: number }
+    >();
     const directTracks: Track[] = [];
+
+    for (const f of folders) {
+      const fp = f.path.replace(/^\/+|\/+$/g, "");
+      if (fp.startsWith(prefix)) {
+        const rest = fp.slice(prefix.length);
+        if (rest && !rest.includes("/")) {
+          subfolderMap.set(fp, {
+            id: f.id,
+            name: f.name,
+            fullPath: fp,
+            count: 0,
+          });
+        }
+      }
+    }
 
     for (const t of tracks) {
       const fp = (t.folderPath || "").replace(/^\/+|\/+$/g, "");
@@ -528,10 +552,14 @@ export function MusicHubApp() {
       ),
       directTracks,
     };
-  }, [tracks, currentFolderPath]);
+  }, [tracks, folders, currentFolderPath]);
 
   const filteredTracks = useMemo(() => {
     let base = tracks;
+    if (activeTab === "favorites" && !selectedFilter) {
+      const favSet = new Set(favoriteIds);
+      base = base.filter((t) => favSet.has(t.id));
+    }
     if (selectedFilter) {
       if (selectedFilter.type === "album") {
         base = base.filter((t) => t.album === selectedFilter.value);
@@ -598,6 +626,72 @@ export function MusicHubApp() {
       setTracks((prev) => prev.filter((t) => t.id !== trackId));
     }
     setQueue((prev) => prev.filter((t) => t.id !== trackId));
+  };
+
+  const handleToggleFavorite = async (trackId: string) => {
+    const wasFav = favoriteIds.includes(trackId);
+    setFavoriteIds((prev) =>
+      wasFav ? prev.filter((id) => id !== trackId) : [trackId, ...prev]
+    );
+    try {
+      const res = await fetch("/api/favorites", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ trackId }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.favorites)) {
+          setFavoriteIds(data.favorites);
+        }
+      }
+    } catch {
+      // revert on error
+      setFavoriteIds((prev) =>
+        wasFav ? [trackId, ...prev] : prev.filter((id) => id !== trackId)
+      );
+    }
+  };
+
+  const handleRenameFolder = async (folderId: string, currentName: string) => {
+    const nextName = prompt("輸入新的資料夾名稱：", currentName);
+    if (!nextName || !nextName.trim() || nextName.trim() === currentName) return;
+    try {
+      const res = await fetch("/api/gdrive/folder", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ folderId, name: nextName.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(data.error || "重新命名失敗");
+        return;
+      }
+      fetchLibrary();
+    } catch {
+      alert("重新命名失敗");
+    }
+  };
+
+  const handleDeleteFolder = async (folderId: string, folderName: string) => {
+    if (!confirm(`確定要刪除資料夾「${folderName}」及其內部歌曲嗎？（將移至 Google Drive 垃圾桶）`)) {
+      return;
+    }
+    try {
+      const res = await fetch("/api/gdrive/folder", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ folderId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(data.error || "刪除資料夾失敗");
+        return;
+      }
+      fetchLibrary();
+    } catch {
+      alert("刪除資料夾失敗");
+    }
   };
 
   const handleCreatePlaylist = async (e: React.FormEvent) => {
@@ -773,6 +867,10 @@ export function MusicHubApp() {
         currentTime={currentTime}
         duration={duration}
         storageMode={storageMode}
+        isFavorite={currentTrack ? favoriteIds.includes(currentTrack.id) : false}
+        onToggleFavorite={
+          currentTrack ? () => handleToggleFavorite(currentTrack.id) : undefined
+        }
         onTogglePlay={handleTogglePlay}
         onPrev={handlePrev}
         onNext={handleNext}
@@ -805,6 +903,17 @@ export function MusicHubApp() {
           >
             <Music2 size={18} />
             <span>所有歌曲</span>
+          </button>
+          <button
+            type="button"
+            className={`nav-item ${activeTab === "favorites" && !selectedFilter ? "active" : ""}`}
+            onClick={() => {
+              setActiveTab("favorites");
+              setSelectedFilter(null);
+            }}
+          >
+            <Star size={18} />
+            <span>我的最愛 ({favoriteIds.length})</span>
           </button>
           <button
             type="button"
@@ -952,6 +1061,7 @@ export function MusicHubApp() {
           {(
             [
               ["tracks", "歌曲"],
+              ["favorites", "最愛"],
               ["folders", "資料夾"],
               ["albums", "專輯"],
               ["artists", "歌手"],
@@ -1053,18 +1163,45 @@ export function MusicHubApp() {
             {folderView.subfolders.length > 0 && (
               <div className="card-grid">
                 {folderView.subfolders.map((sf) => (
-                  <button
+                  <div
                     key={sf.fullPath}
-                    type="button"
                     className="archive-card"
-                    onClick={() => setCurrentFolderPath(sf.fullPath)}
+                    style={{ position: "relative" }}
                   >
-                    <div className="archive-cover placeholder" style={{ color: "var(--accent)" }}>
-                      <Folder size={42} />
-                    </div>
-                    <div className="archive-title">{sf.name}</div>
-                    <div className="archive-sub">{sf.count} 首歌曲</div>
-                  </button>
+                    <button
+                      type="button"
+                      style={{ textAlign: "left", width: "100%" }}
+                      onClick={() => setCurrentFolderPath(sf.fullPath)}
+                    >
+                      <div className="archive-cover placeholder" style={{ color: "var(--accent)" }}>
+                        <Folder size={42} />
+                      </div>
+                      <div className="archive-title">{sf.name}</div>
+                      <div className="archive-sub">{sf.count} 首歌曲</div>
+                    </button>
+                    {sf.id && (
+                      <div style={{ display: "flex", gap: 4, marginTop: 8, justifyContent: "flex-end" }}>
+                        <button
+                          type="button"
+                          className="row-icon-btn"
+                          onClick={() => handleRenameFolder(sf.id!, sf.name)}
+                          title="重新命名資料夾"
+                          aria-label="重新命名資料夾"
+                        >
+                          <Edit3 size={14} />
+                        </button>
+                        <button
+                          type="button"
+                          className="row-icon-btn danger"
+                          onClick={() => handleDeleteFolder(sf.id!, sf.name)}
+                          title="刪除資料夾"
+                          aria-label="刪除資料夾"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 ))}
               </div>
             )}
@@ -1334,6 +1471,21 @@ export function MusicHubApp() {
                   </div>
 
                   <div className="track-actions">
+                    <button
+                      type="button"
+                      className="row-icon-btn"
+                      onClick={() => handleToggleFavorite(track.id)}
+                      title={favoriteIds.includes(track.id) ? "取消我的最愛" : "加入我的最愛"}
+                      aria-label={favoriteIds.includes(track.id) ? "取消我的最愛" : "加入我的最愛"}
+                      style={{
+                        color: favoriteIds.includes(track.id) ? "#f59e0b" : undefined,
+                      }}
+                    >
+                      <Star
+                        size={15}
+                        fill={favoriteIds.includes(track.id) ? "#f59e0b" : "none"}
+                      />
+                    </button>
                     <div className="playlist-dropdown-wrap">
                       <button
                         type="button"
@@ -1414,6 +1566,10 @@ export function MusicHubApp() {
         shuffle={shuffle}
         repeatMode={repeatMode}
         spectralCutoffKhz={spectralCutoffKhz}
+        isFavorite={currentTrack ? favoriteIds.includes(currentTrack.id) : false}
+        onToggleFavorite={
+          currentTrack ? () => handleToggleFavorite(currentTrack.id) : undefined
+        }
         onClose={() => setLyricsOpen(false)}
         onTogglePlay={handleTogglePlay}
         onPrev={handlePrev}
