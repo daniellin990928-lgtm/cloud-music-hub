@@ -45,6 +45,7 @@ export function MusicHubApp() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authDraft, setAuthDraft] = useState("");
   const [loading, setLoading] = useState(true);
+  const [libraryError, setLibraryError] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>("tracks");
   const [searchQuery, setSearchQuery] = useState("");
@@ -74,13 +75,19 @@ export function MusicHubApp() {
 
   const fetchLibrary = useCallback(() => {
     setLoading(true);
+    setLibraryError(null);
     fetch("/api/library")
-      .then((res) => {
+      .then(async (res) => {
         if (res.status === 401) {
           setAuthenticated(false);
           return null;
         }
-        return res.json();
+        const data = await res.json();
+        if (!res.ok) {
+          if (data.storageMode) setStorageMode(data.storageMode);
+          throw new Error(data.error || `載入失敗 (${res.status})`);
+        }
+        return data;
       })
       .then((data) => {
         if (!data) return;
@@ -101,7 +108,10 @@ export function MusicHubApp() {
         setGdriveCanUpload(Boolean(data.gdriveCanUpload));
         setAdminProtected(Boolean(data.adminProtected));
       })
-      .catch((err) => console.error("Failed to load library:", err))
+      .catch((err) => {
+        console.error("Failed to load library:", err);
+        setLibraryError(err instanceof Error ? err.message : "無法載入音樂庫");
+      })
       .finally(() => setLoading(false));
   }, []);
 
@@ -787,6 +797,15 @@ export function MusicHubApp() {
               onClick={() => setSelectedFilter(null)}
             >
               顯示全部
+            </button>
+          </div>
+        )}
+
+        {libraryError && (
+          <div className="error-banner" style={{ marginBottom: 16, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+            <span>連線錯誤：{libraryError}</span>
+            <button type="button" className="secondary-btn" onClick={fetchLibrary}>
+              重試
             </button>
           </div>
         )}

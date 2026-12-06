@@ -31,8 +31,16 @@ export async function GET(req: NextRequest) {
     });
   } catch (err) {
     console.error("Failed to read library:", err);
+    const message = err instanceof Error ? err.message : "無法讀取音樂資料庫";
     return NextResponse.json(
-      { error: "無法讀取音樂資料庫" },
+      {
+        error: message,
+        storageMode: isGDriveConfigured()
+          ? "gdrive"
+          : isR2Configured()
+          ? "r2"
+          : "local",
+      },
       { status: 500 }
     );
   }
