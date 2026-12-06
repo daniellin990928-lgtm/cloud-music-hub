@@ -1,12 +1,16 @@
 import { parseBuffer } from "music-metadata";
 import { NextRequest, NextResponse } from "next/server";
+import { verifyAdminRequest } from "@/lib/auth";
 import { fetchGDriveMedia } from "@/lib/gdrive";
 import { parseLyrics } from "@/lib/lyrics";
 
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   context: { params: Promise<{ fileId: string }> }
 ) {
+  if (!verifyAdminRequest(req)) {
+    return NextResponse.json({ error: "請先登入" }, { status: 401 });
+  }
   try {
     const { fileId } = await context.params;
     const res = await fetchGDriveMedia(fileId, "bytes=0-524287");

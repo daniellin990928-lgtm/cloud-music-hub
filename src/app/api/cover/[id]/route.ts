@@ -1,6 +1,7 @@
 import { promises as fs } from "fs";
 import { parseBuffer } from "music-metadata";
 import { NextRequest, NextResponse } from "next/server";
+import { verifyAdminRequest } from "@/lib/auth";
 import { fetchGDriveMedia } from "@/lib/gdrive";
 import {
   createPresignedDownloadUrl,
@@ -29,9 +30,12 @@ const FALLBACK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 4
 </svg>`;
 
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
+  if (!verifyAdminRequest(req)) {
+    return NextResponse.json({ error: "請先登入" }, { status: 401 });
+  }
   try {
     const { id } = await context.params;
 

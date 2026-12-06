@@ -1,6 +1,7 @@
 import { createReadStream, promises as fs } from "fs";
 import { NextRequest, NextResponse } from "next/server";
 import { Readable } from "stream";
+import { verifyAdminRequest } from "@/lib/auth";
 import { fetchGDriveMedia } from "@/lib/gdrive";
 import {
   createPresignedDownloadUrl,
@@ -33,6 +34,9 @@ export async function GET(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
+  if (!verifyAdminRequest(req)) {
+    return NextResponse.json({ error: "請先登入" }, { status: 401 });
+  }
   try {
     const { id } = await context.params;
 

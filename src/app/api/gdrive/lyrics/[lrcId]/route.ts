@@ -1,11 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
+import { verifyAdminRequest } from "@/lib/auth";
 import { fetchGDriveMedia } from "@/lib/gdrive";
 import { parseLyrics } from "@/lib/lyrics";
 
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   context: { params: Promise<{ lrcId: string }> }
 ) {
+  if (!verifyAdminRequest(req)) {
+    return NextResponse.json({ error: "請先登入" }, { status: 401 });
+  }
   try {
     const { lrcId } = await context.params;
     const res = await fetchGDriveMedia(lrcId);

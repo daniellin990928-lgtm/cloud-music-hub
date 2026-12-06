@@ -4,7 +4,10 @@ import { canGDriveUpload, isGDriveConfigured, listGDriveTracks } from "@/lib/gdr
 import { isR2Configured, readCatalog, writeCatalog } from "@/lib/storage";
 import { Playlist } from "@/lib/types";
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  if (!verifyAdminRequest(req)) {
+    return NextResponse.json({ error: "請先登入" }, { status: 401 });
+  }
   try {
     if (isGDriveConfigured()) {
       const tracks = await listGDriveTracks();

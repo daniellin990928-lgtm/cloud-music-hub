@@ -1,11 +1,14 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { startRegistration } from "@simplewebauthn/browser";
 import {
   Disc3,
+  Fingerprint,
   FolderPlus,
   ListMusic,
   Lock,
+  LogOut,
   Mic2,
   Music2,
   Pause,
@@ -21,6 +24,7 @@ import {
 import { formatDuration } from "@/lib/lyrics";
 import { Playlist, RepeatMode, Track } from "@/lib/types";
 import { DynamicIsland } from "./DynamicIsland";
+import { LoginScreen } from "./LoginScreen";
 import { LyricsModal } from "./LyricsModal";
 import { UploadModal } from "./UploadModal";
 
@@ -31,6 +35,11 @@ export function MusicHubApp() {
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [storageMode, setStorageMode] = useState<"r2" | "local" | "gdrive">("local");
   const [gdriveCanUpload, setGdriveCanUpload] = useState(false);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [authEnabled, setAuthEnabled] = useState(false);
+  const [authenticated, setAuthenticated] = useState(false);
+  const [passkeyCount, setPasskeyCount] = useState(0);
+  const [passkeyMsg, setPasskeyMsg] = useState<string | null>(null);
   const [adminProtected, setAdminProtected] = useState(false);
   const [adminPassword, setAdminPassword] = useState("");
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -66,8 +75,15 @@ export function MusicHubApp() {
   const fetchLibrary = useCallback(() => {
     setLoading(true);
     fetch("/api/library")
-      .then((res) => res.json())
+      .then((res) => {
+        if (res.status === 401) {
+          setAuthenticated(false);
+          return null;
+        }
+        return res.json();
+      })
       .then((data) => {
+        if (!data) return;
         const incoming: Track[] = data.tracks || [];
         // Merge cached GDrive metadata if available
         let cache: Record<string, Partial<Track>> = {};
@@ -92,7 +108,23 @@ export function MusicHubApp() {
   useEffect(() => {
     const savedPw = sessionStorage.getItem("cmh_admin_pw") || "";
     if (savedPw) setAdminPassword(savedPw);
-    fetchLibrary();
+
+    fetch("/api/auth/status")
+      .then((r) => r.json())
+      .then((st) => {
+        setAuthEnabled(Boolean(st.authEnabled));
+        setAuthenticated(Boolean(st.authenticated));
+        setPasskeyCount(st.passkeyCount || 0);
+        if (!st.authEnabled || st.authenticated) {
+          fetchLibrary();
+        } else {
+          setLoading(false);
+        }
+      })
+      .catch(() => {
+        fetchLibrary();
+      })
+      .finally(() => setAuthChecking(false));
   }, [fetchLibrary]);
 
   const playTrackFromList = useCallback(
@@ -472,6 +504,66 @@ export function MusicHubApp() {
     [tracks]
   );
 
+  const handleRegisterPasskey = async () => {
+    setPasskeyMsg(null);
+    try {
+      const optRes = await fetch("/api/auth/passkey/register-options", {
+        method: "POST",
+      });
+      if (!optRes.ok) {
+        const err = await optRes.json().catch(() => ({}));
+        throw new Error(err.error || "無法產生註冊請求");
+      }
+      const options = await optRes.json();
+      const regResp = await startRegistration({ optionsJSON: options });
+
+      const verifyRes = await fetch("/api/auth/passkey/register-verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ response: regResp }),
+      });
+      if (!verifyRes.ok) {
+        const err = await verifyRes.json().catch(() => ({}));
+        throw new Error(err.error || "儲存密碼金鑰失敗");
+      }
+      const data = await verifyRes.json();
+      setPasskeyCount(data.passkeyCount || 1);
+      setPasskeyMsg("已成功新增密碼金鑰！");
+      setTimeout(() => setPasskeyMsg(null), 4000);
+    } catch (err) {
+      setPasskeyMsg(err instanceof Error ? err.message : "設定失敗");
+      setTimeout(() => setPasskeyMsg(null), 4000);
+    }
+  };
+
+  const handleLogout = async () => {
+    await fetch("/api/auth/logout", { method: "POST" });
+    setAuthenticated(false);
+    setTracks([]);
+    setQueue([]);
+    setCurrentIndex(-1);
+  };
+
+  if (authChecking) {
+    return (
+      <div className="login-page">
+        <Disc3 size={34} className="spin" />
+      </div>
+    );
+  }
+
+  if (authEnabled && !authenticated) {
+    return (
+      <LoginScreen
+        passkeyCount={passkeyCount}
+        onSuccess={() => {
+          setAuthenticated(true);
+          fetchLibrary();
+        }}
+      />
+    );
+  }
+
   return (
     <div className="hub-shell">
       <audio
@@ -578,14 +670,27 @@ export function MusicHubApp() {
               <span>重新掃描雲端硬碟</span>
             </button>
           )}
-          {adminProtected && (
+          <button
+            type="button"
+            className="ghost-btn full-width"
+            onClick={handleRegisterPasskey}
+          >
+            <Fingerprint size={15} />
+            <span>設定密碼金鑰 ({passkeyCount})</span>
+          </button>
+          {passkeyMsg && (
+            <div style={{ fontSize: "0.75rem", color: "#f59e0b", textAlign: "center" }}>
+              {passkeyMsg}
+            </div>
+          )}
+          {authEnabled && (
             <button
               type="button"
               className="ghost-btn full-width"
-              onClick={() => setAuthModalOpen(true)}
+              onClick={handleLogout}
             >
-              <Lock size={15} />
-              <span>{adminPassword ? "已驗證管理權限" : "輸入管理密碼"}</span>
+              <LogOut size={15} />
+              <span>登出網站</span>
             </button>
           )}
         </div>
@@ -617,12 +722,32 @@ export function MusicHubApp() {
             )}
             <button
               type="button"
+              className="secondary-btn"
+              onClick={handleRegisterPasskey}
+              aria-label="設定密碼金鑰"
+              title="設定密碼金鑰"
+            >
+              <Fingerprint size={16} />
+            </button>
+            <button
+              type="button"
               className="primary-btn"
               onClick={() => setUploadOpen(true)}
             >
               <Upload size={16} />
               <span>上傳</span>
             </button>
+            {authEnabled && (
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={handleLogout}
+                aria-label="登出"
+                title="登出"
+              >
+                <LogOut size={16} />
+              </button>
+            )}
           </div>
         </header>
 
