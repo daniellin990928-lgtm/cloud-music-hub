@@ -1350,7 +1350,7 @@ export function MusicHubApp() {
                   }}
                 >
                   <img
-                    src={`/api/cover/${alb.coverTrackId}`}
+                    src={`/api/cover/${alb.coverTrackId}?q=thumb`}
                     alt={alb.name}
                     className="archive-cover"
                     loading="lazy"
@@ -1498,7 +1498,7 @@ export function MusicHubApp() {
                       )}
                     </span>
                     <img
-                      src={`/api/cover/${track.id}${track.coverKey ? `?ck=${encodeURIComponent(track.coverKey)}` : ""}`}
+                      src={`/api/cover/${track.id}?q=thumb${track.coverKey ? `&ck=${encodeURIComponent(track.coverKey)}` : ""}`}
                       alt={track.album}
                       className="track-cover"
                       loading="lazy"

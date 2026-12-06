@@ -42,8 +42,9 @@ export async function GET(
     if (id.startsWith("gd_")) {
       const fileId = id.slice(3);
       const ck = req.nextUrl.searchParams.get("ck") || "";
+      const quality = req.nextUrl.searchParams.get("q") || "full";
 
-      // Fast path: if folder already has cover.jpg / folder.jpg, fetch that small image directly
+      // Fast path: if folder already has cover.jpg / folder.jpg, fetch that image directly
       if (ck.startsWith("gdrive://")) {
         const imgId = ck.replace("gdrive://", "");
         const imgRes = await fetchGDriveMedia(imgId);
@@ -60,8 +61,15 @@ export async function GET(
         }
       }
 
-      // Fast Range path: try first 256 KB first (75% smaller than 1 MB), fallback to 1 MB only if needed
-      for (const range of ["bytes=0-262143", "bytes=0-1048575"]) {
+      // Tiered Range loading:
+      // - List thumbnails (?q=thumb): cap at 192 KB so scrolling stays instant
+      // - Active player (?q=full): try 256 KB first, then up to 2 MB for ultra-high-res covers
+      const ranges =
+        quality === "thumb"
+          ? ["bytes=0-196607"]
+          : ["bytes=0-262143", "bytes=0-2097151"];
+
+      for (const range of ranges) {
         const gdRes = await fetchGDriveMedia(fileId, range);
         if (gdRes.ok || gdRes.status === 206) {
           const arr = new Uint8Array(await gdRes.arrayBuffer());
@@ -78,7 +86,7 @@ export async function GET(
               });
             }
           } catch {
-            // partial buffer parse failed, try larger range
+            // partial buffer parse failed, try larger range if full mode
           }
         }
       }
