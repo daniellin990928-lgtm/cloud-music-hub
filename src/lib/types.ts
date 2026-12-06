@@ -15,6 +15,7 @@ export interface Track {
   lossless?: boolean;
   audioKey: string;
   coverKey?: string;
+  folderPath?: string;
   lyrics?: string; // LRC or plain text
   hasSyncedLyrics?: boolean;
   createdAt: string;

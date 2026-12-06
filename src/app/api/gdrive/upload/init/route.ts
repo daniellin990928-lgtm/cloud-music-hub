@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyAdminRequest } from "@/lib/auth";
-import { canGDriveUpload, getGDriveAccessToken } from "@/lib/gdrive";
+import {
+  canGDriveUpload,
+  ensureGDriveFolderPath,
+  getGDriveAccessToken,
+} from "@/lib/gdrive";
 
 export async function POST(req: NextRequest) {
   if (!verifyAdminRequest(req)) {
@@ -22,7 +26,8 @@ export async function POST(req: NextRequest) {
     const filename = String(body.filename || "audio.mp3").trim();
     const mimeType = String(body.mimeType || "application/octet-stream");
     const fileSize = body.fileSize ? Number(body.fileSize) : undefined;
-    const folderId = process.env.GOOGLE_DRIVE_FOLDER_ID!.trim();
+    const folderPath = body.folderPath ? String(body.folderPath) : "";
+    const targetFolderId = await ensureGDriveFolderPath(folderPath);
 
     const accessToken = await getGDriveAccessToken();
     if (!accessToken) {
@@ -49,7 +54,7 @@ export async function POST(req: NextRequest) {
         headers,
         body: JSON.stringify({
           name: filename,
-          parents: [folderId],
+          parents: [targetFolderId],
         }),
       }
     );

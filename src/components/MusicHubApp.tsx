@@ -3,11 +3,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { startRegistration } from "@simplewebauthn/browser";
 import {
+  ChevronRight,
   Disc3,
   Fingerprint,
+  Folder,
   FolderPlus,
   ListMusic,
-  Lock,
   LogOut,
   Mic2,
   Music2,
@@ -28,7 +29,7 @@ import { LoginScreen } from "./LoginScreen";
 import { LyricsModal } from "./LyricsModal";
 import { UploadModal } from "./UploadModal";
 
-type ActiveTab = "tracks" | "albums" | "artists" | "playlists";
+type ActiveTab = "tracks" | "folders" | "albums" | "artists" | "playlists";
 
 export function MusicHubApp() {
   const [tracks, setTracks] = useState<Track[]>([]);
@@ -48,6 +49,7 @@ export function MusicHubApp() {
   const [libraryError, setLibraryError] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>("tracks");
+  const [currentFolderPath, setCurrentFolderPath] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedFilter, setSelectedFilter] = useState<{
     type: "album" | "artist" | "playlist";
@@ -400,6 +402,38 @@ export function MusicHubApp() {
     return Array.from(map.values());
   }, [tracks]);
 
+  const folderView = useMemo(() => {
+    const prefix = currentFolderPath ? `${currentFolderPath}/` : "";
+    const subfolderMap = new Map<string, { name: string; fullPath: string; count: number }>();
+    const directTracks: Track[] = [];
+
+    for (const t of tracks) {
+      const fp = (t.folderPath || "").replace(/^\/+|\/+$/g, "");
+      if (fp === currentFolderPath) {
+        directTracks.push(t);
+      } else if (fp.startsWith(prefix)) {
+        const rest = fp.slice(prefix.length);
+        const nextSegment = rest.split("/")[0];
+        if (nextSegment) {
+          const fullPath = `${prefix}${nextSegment}`;
+          const existing = subfolderMap.get(fullPath);
+          if (existing) {
+            existing.count += 1;
+          } else {
+            subfolderMap.set(fullPath, { name: nextSegment, fullPath, count: 1 });
+          }
+        }
+      }
+    }
+
+    return {
+      subfolders: Array.from(subfolderMap.values()).sort((a, b) =>
+        a.name.localeCompare(b.name, "zh-Hant")
+      ),
+      directTracks,
+    };
+  }, [tracks, currentFolderPath]);
+
   const filteredTracks = useMemo(() => {
     let base = tracks;
     if (selectedFilter) {
@@ -628,6 +662,17 @@ export function MusicHubApp() {
           </button>
           <button
             type="button"
+            className={`nav-item ${activeTab === "folders" ? "active" : ""}`}
+            onClick={() => {
+              setActiveTab("folders");
+              setSelectedFilter(null);
+            }}
+          >
+            <Folder size={18} />
+            <span>資料夾管理</span>
+          </button>
+          <button
+            type="button"
             className={`nav-item ${activeTab === "albums" ? "active" : ""}`}
             onClick={() => {
               setActiveTab("albums");
@@ -766,6 +811,7 @@ export function MusicHubApp() {
           {(
             [
               ["tracks", "歌曲"],
+              ["folders", "資料夾"],
               ["albums", "專輯"],
               ["artists", "歌手"],
               ["playlists", "清單"],
@@ -814,6 +860,132 @@ export function MusicHubApp() {
           <div className="empty-state">
             <Disc3 size={36} className="spin" />
             <p>正在載入雲端音樂庫...</p>
+          </div>
+        ) : activeTab === "folders" && !selectedFilter ? (
+          <div className="folders-section" style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+            <div className="filter-banner" style={{ marginBottom: 0 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", fontSize: "0.88rem" }}>
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  style={{ padding: "4px 8px" }}
+                  onClick={() => setCurrentFolderPath("")}
+                >
+                  <Folder size={15} />
+                  <span>根目錄</span>
+                </button>
+                {currentFolderPath
+                  .split("/")
+                  .filter(Boolean)
+                  .map((seg, i, arr) => {
+                    const target = arr.slice(0, i + 1).join("/");
+                    return (
+                      <React.Fragment key={target}>
+                        <ChevronRight size={14} style={{ opacity: 0.5 }} />
+                        <button
+                          type="button"
+                          className="ghost-btn"
+                          style={{ padding: "4px 8px" }}
+                          onClick={() => setCurrentFolderPath(target)}
+                        >
+                          {seg}
+                        </button>
+                      </React.Fragment>
+                    );
+                  })}
+              </div>
+              {currentFolderPath && (
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  onClick={() => {
+                    const parts = currentFolderPath.split("/").filter(Boolean);
+                    parts.pop();
+                    setCurrentFolderPath(parts.join("/"));
+                  }}
+                >
+                  回上一層
+                </button>
+              )}
+            </div>
+
+            {folderView.subfolders.length > 0 && (
+              <div className="card-grid">
+                {folderView.subfolders.map((sf) => (
+                  <button
+                    key={sf.fullPath}
+                    type="button"
+                    className="archive-card"
+                    onClick={() => setCurrentFolderPath(sf.fullPath)}
+                  >
+                    <div className="archive-cover placeholder" style={{ color: "var(--accent)" }}>
+                      <Folder size={42} />
+                    </div>
+                    <div className="archive-title">{sf.name}</div>
+                    <div className="archive-sub">{sf.count} 首歌曲</div>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {folderView.directTracks.length > 0 ? (
+              <div className="track-list">
+                {folderView.directTracks.map((track, idx) => {
+                  const isCurrent = currentTrack?.id === track.id;
+                  return (
+                    <div
+                      key={track.id}
+                      className={`track-row ${isCurrent ? "playing" : ""}`}
+                    >
+                      <button
+                        type="button"
+                        className="track-play-area"
+                        onClick={() => {
+                          if (isCurrent) {
+                            handleTogglePlay();
+                          } else {
+                            playTrackFromList(track, folderView.directTracks);
+                          }
+                        }}
+                      >
+                        <span className="track-index">
+                          {isCurrent && isPlaying ? (
+                            <Pause size={15} />
+                          ) : isCurrent ? (
+                            <Play size={15} />
+                          ) : (
+                            idx + 1
+                          )}
+                        </span>
+                        <img
+                          src={`/api/cover/${track.id}`}
+                          alt={track.album}
+                          className="track-cover"
+                        />
+                        <div className="track-titles">
+                          <div className="track-name">{track.title}</div>
+                          <div className="track-sub">
+                            {track.artist} · {track.album}
+                          </div>
+                        </div>
+                      </button>
+                      <div className="track-badges">
+                        <span className="tech-badge">{track.format}</span>
+                      </div>
+                      <div className="track-duration">
+                        {formatDuration(track.duration)}
+                      </div>
+                      <div className="track-actions" />
+                    </div>
+                  );
+                })}
+              </div>
+            ) : folderView.subfolders.length === 0 ? (
+              <div className="empty-state">
+                <Folder size={40} strokeWidth={1.5} />
+                <p>此資料夾目前沒有歌曲</p>
+              </div>
+            ) : null}
           </div>
         ) : activeTab === "albums" && !selectedFilter ? (
           albums.length === 0 ? (

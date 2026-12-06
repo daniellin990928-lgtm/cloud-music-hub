@@ -294,6 +294,7 @@ export async function listGDriveTracks(): Promise<Track[]> {
         coverKey: folderCoverFile
           ? `gdrive://${folderCoverFile.id}`
           : `gdrive-embedded://${audio.id}`,
+        folderPath: current.pathParts.join("/"),
         lyrics: pairedLrc ? `__GDRIVE_LRC__:${pairedLrc.id}` : undefined,
         hasSyncedLyrics: Boolean(pairedLrc),
         createdAt: audio.createdTime || new Date().toISOString(),
@@ -302,6 +303,69 @@ export async function listGDriveTracks(): Promise<Track[]> {
   }
 
   return tracks;
+}
+
+/**
+ * Strictly ensures nested subfolders inside GOOGLE_DRIVE_FOLDER_ID only.
+ * Never touches any folder outside GOOGLE_DRIVE_FOLDER_ID.
+ */
+export async function ensureGDriveFolderPath(
+  relativeFolderPath?: string
+): Promise<string> {
+  const rootId = process.env.GOOGLE_DRIVE_FOLDER_ID!.trim();
+  if (!relativeFolderPath || !relativeFolderPath.trim()) {
+    return rootId;
+  }
+
+  const parts = relativeFolderPath
+    .split(/[/\\]+/)
+    .map((p) => p.trim())
+    .filter((p) => p && p !== "." && p !== "..");
+
+  let currentParentId = rootId;
+  for (const segment of parts.slice(0, 4)) {
+    const escaped = segment.replace(/'/g, "\\'");
+    const q = `'${currentParentId}' in parents and name = '${escaped}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
+    const params = new URLSearchParams({
+      q,
+      fields: "files(id)",
+      pageSize: "1",
+      supportsAllDrives: "true",
+      includeItemsFromAllDrives: "true",
+    });
+
+    const listRes = await gdriveFetch(
+      `https://www.googleapis.com/drive/v3/files?${params.toString()}`
+    );
+    if (listRes.ok) {
+      const data = (await listRes.json()) as { files?: Array<{ id: string }> };
+      if (data.files && data.files.length > 0) {
+        currentParentId = data.files[0].id;
+        continue;
+      }
+    }
+
+    const createRes = await gdriveFetch(
+      "https://www.googleapis.com/drive/v3/files?supportsAllDrives=true",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json; charset=UTF-8" },
+        body: JSON.stringify({
+          name: segment,
+          mimeType: "application/vnd.google-apps.folder",
+          parents: [currentParentId],
+        }),
+      }
+    );
+    if (!createRes.ok) {
+      const errText = await createRes.text();
+      throw new Error(`無法建立子資料夾 ${segment}: ${errText}`);
+    }
+    const created = (await createRes.json()) as { id: string };
+    currentParentId = created.id;
+  }
+
+  return currentParentId;
 }
 
 export async function fetchGDriveMedia(

@@ -53,6 +53,13 @@ export async function DELETE(
 
   try {
     const { id } = await context.params;
+    if (id.startsWith("gd_")) {
+      return NextResponse.json(
+        { error: "安全保護模式：不允許透過網站刪除 Google Drive 檔案" },
+        { status: 403 }
+      );
+    }
+
     const catalog = await readCatalog();
     const track = catalog.tracks.find((t) => t.id === id);
 

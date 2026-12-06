@@ -1,10 +1,13 @@
 "use client";
 
 import React, { useState } from "react";
+import JSZip from "jszip";
 import {
   CheckCircle2,
   Disc3,
   FileAudio,
+  Folder,
+  FolderUp,
   Loader2,
   Music,
   UploadCloud,
@@ -14,9 +17,12 @@ import { formatDuration } from "@/lib/lyrics";
 import { ExtractedAudioMetadata, extractAudioMetadata } from "@/lib/metadata";
 import { Track } from "@/lib/types";
 
+const AUDIO_EXT_RE = /\.(flac|m4a|mp3|wav|ogg|opus|aac|alac|aiff)$/i;
+
 interface StagedItem {
   localId: string;
   file: File;
+  folderPath: string;
   pairedLrcText?: string;
   meta: ExtractedAudioMetadata;
   coverPreviewUrl?: string;
@@ -36,8 +42,19 @@ interface UploadModalProps {
   onNeedAuth: () => void;
 }
 
-function getBaseName(filename: string): string {
-  return filename.replace(/\.[^/.]+$/, "").toLowerCase().trim();
+function getBaseKey(folderPath: string, filename: string): string {
+  const base = filename.replace(/\.[^/.]+$/, "").toLowerCase().trim();
+  return `${folderPath.toLowerCase()}::${base}`;
+}
+
+function splitRelativePath(relPath: string): { folderPath: string; filename: string } {
+  const normalized = relPath.replace(/\\/g, "/").replace(/^\/+/, "");
+  const parts = normalized.split("/").filter(Boolean);
+  if (parts.length <= 1) {
+    return { folderPath: "", filename: parts[0] || relPath };
+  }
+  const filename = parts.pop()!;
+  return { folderPath: parts.join("/"), filename };
 }
 
 function uploadWithProgress(
@@ -68,7 +85,7 @@ function uploadWithProgress(
         reject(new Error(`上傳失敗 (${xhr.status})`));
       }
     };
-    xhr.onerror = () => reject(new Error("網路連線錯誤，請確認 R2 CORS 設定"));
+    xhr.onerror = () => reject(new Error("網路連線錯誤，請確認目標儲存設定"));
     xhr.send(body);
   });
 }
@@ -85,6 +102,7 @@ export function UploadModal({
 }: UploadModalProps) {
   const [items, setItems] = useState<StagedItem[]>([]);
   const [parsing, setParsing] = useState(false);
+  const [parseStatus, setParseStatus] = useState("");
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
@@ -94,42 +112,95 @@ export function UploadModal({
   const handleFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     setParsing(true);
+    setParseStatus("正在掃描與解壓縮檔案...");
     setGlobalError(null);
 
-    const files = Array.from(fileList);
-    const lrcMap = new Map<string, string>();
-    const audioFiles: File[] = [];
+    try {
+      const lrcMap = new Map<string, string>();
+      const audioEntries: Array<{ file: File; folderPath: string }> = [];
 
-    for (const f of files) {
-      if (f.name.toLowerCase().endsWith(".lrc") || f.name.toLowerCase().endsWith(".txt")) {
-        const text = await f.text();
-        lrcMap.set(getBaseName(f.name), text);
-      } else {
-        audioFiles.push(f);
+      const rawFiles = Array.from(fileList);
+      for (const f of rawFiles) {
+        // Ignore macOS hidden files
+        if (f.name.startsWith("._") || f.name === ".DS_Store") continue;
+
+        if (f.name.toLowerCase().endsWith(".zip")) {
+          setParseStatus(`正在解壓縮 ${f.name}...`);
+          const zip = await JSZip.loadAsync(f);
+          const entries = Object.values(zip.files);
+
+          for (const entry of entries) {
+            if (entry.dir) continue;
+            if (entry.name.includes("__MACOSX") || entry.name.split("/").pop()?.startsWith("._")) {
+              continue;
+            }
+
+            const { folderPath, filename } = splitRelativePath(entry.name);
+            const lower = filename.toLowerCase();
+
+            if (lower.endsWith(".lrc") || lower.endsWith(".txt")) {
+              const text = await entry.async("string");
+              lrcMap.set(getBaseKey(folderPath, filename), text);
+            } else if (AUDIO_EXT_RE.test(lower)) {
+              const blob = await entry.async("blob");
+              const extractedFile = new File([blob], filename, {
+                type: "application/octet-stream",
+              });
+              audioEntries.push({ file: extractedFile, folderPath });
+            }
+          }
+          continue;
+        }
+
+        const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath;
+        const { folderPath, filename } = rel
+          ? splitRelativePath(rel)
+          : { folderPath: "", filename: f.name };
+        const lower = filename.toLowerCase();
+
+        if (lower.endsWith(".lrc") || lower.endsWith(".txt")) {
+          const text = await f.text();
+          lrcMap.set(getBaseKey(folderPath, filename), text);
+        } else if (AUDIO_EXT_RE.test(lower) || f.type.startsWith("audio/")) {
+          audioEntries.push({ file: f, folderPath });
+        }
       }
+
+      const parsedItems: StagedItem[] = [];
+      for (let i = 0; i < audioEntries.length; i++) {
+        const { file, folderPath } = audioEntries[i];
+        setParseStatus(`正在解析標籤 (${i + 1}/${audioEntries.length})：${file.name}`);
+        const pairedLrc =
+          lrcMap.get(getBaseKey(folderPath, file.name)) ||
+          lrcMap.get(getBaseKey("", file.name));
+        const meta = await extractAudioMetadata(file, pairedLrc);
+        const coverPreviewUrl = meta.coverBlob
+          ? URL.createObjectURL(meta.coverBlob)
+          : undefined;
+
+        parsedItems.push({
+          localId: crypto.randomUUID(),
+          file,
+          folderPath,
+          pairedLrcText: pairedLrc,
+          meta,
+          coverPreviewUrl,
+          progress: 0,
+          status: "ready",
+        });
+      }
+
+      if (parsedItems.length === 0) {
+        setGlobalError("未偵測到支援的音訊檔案（FLAC / M4A / MP3 / WAV / OGG）");
+      } else {
+        setItems((prev) => [...prev, ...parsedItems]);
+      }
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : "讀取或解壓縮檔案失敗");
+    } finally {
+      setParsing(false);
+      setParseStatus("");
     }
-
-    const parsedItems: StagedItem[] = [];
-    for (const file of audioFiles) {
-      const pairedLrc = lrcMap.get(getBaseName(file.name));
-      const meta = await extractAudioMetadata(file, pairedLrc);
-      const coverPreviewUrl = meta.coverBlob
-        ? URL.createObjectURL(meta.coverBlob)
-        : undefined;
-
-      parsedItems.push({
-        localId: crypto.randomUUID(),
-        file,
-        pairedLrcText: pairedLrc,
-        meta,
-        coverPreviewUrl,
-        progress: 0,
-        status: "ready",
-      });
-    }
-
-    setItems((prev) => [...prev, ...parsedItems]);
-    setParsing(false);
   };
 
   const updateMetaField = (
@@ -179,12 +250,13 @@ export function UploadModal({
               filename: item.file.name,
               mimeType: audioContentType,
               fileSize: item.file.size,
+              folderPath: item.folderPath,
             }),
           });
 
           if (initRes.status === 401) {
             onNeedAuth();
-            throw new Error("需要管理密碼");
+            throw new Error("需要登入驗證");
           }
           if (!initRes.ok) {
             const errData = await initRes.json().catch(() => ({}));
@@ -207,10 +279,11 @@ export function UploadModal({
             }
           );
 
-          // Also upload paired .lrc if user dropped one
           if (item.pairedLrcText) {
             const lrcName = `${item.file.name.replace(/\.[^/.]+$/, "")}.lrc`;
-            const lrcBlob = new Blob([item.pairedLrcText], { type: "text/plain;charset=utf-8" });
+            const lrcBlob = new Blob([item.pairedLrcText], {
+              type: "text/plain;charset=utf-8",
+            });
             const lrcInitRes = await fetch("/api/gdrive/upload/init", {
               method: "POST",
               headers: {
@@ -221,11 +294,19 @@ export function UploadModal({
                 filename: lrcName,
                 mimeType: "text/plain",
                 fileSize: lrcBlob.size,
+                folderPath: item.folderPath,
               }),
             });
             if (lrcInitRes.ok) {
               const { uploadUrl: lrcUploadUrl } = await lrcInitRes.json();
-              await uploadWithProgress(lrcUploadUrl, lrcBlob, "text/plain", adminPassword, false, () => {});
+              await uploadWithProgress(
+                lrcUploadUrl,
+                lrcBlob,
+                "text/plain",
+                adminPassword,
+                false,
+                () => {}
+              );
             }
           }
 
@@ -254,7 +335,7 @@ export function UploadModal({
 
         if (presignRes.status === 401) {
           onNeedAuth();
-          throw new Error("需要管理密碼");
+          throw new Error("需要登入驗證");
         }
 
         if (!presignRes.ok) {
@@ -265,7 +346,6 @@ export function UploadModal({
         const { audioKey, audioUploadUrl, coverKey, coverUploadUrl } =
           await presignRes.json();
 
-        // Upload cover if present
         if (item.meta.coverBlob && coverUploadUrl && item.meta.coverMimeType) {
           await uploadWithProgress(
             coverUploadUrl,
@@ -277,7 +357,6 @@ export function UploadModal({
           );
         }
 
-        // Upload audio file directly to R2 / local
         await uploadWithProgress(
           audioUploadUrl,
           item.file,
@@ -310,6 +389,7 @@ export function UploadModal({
           lossless: item.meta.lossless,
           audioKey,
           coverKey,
+          folderPath: item.folderPath,
           lyrics: item.meta.lyrics,
           hasSyncedLyrics: item.meta.hasSyncedLyrics,
           createdAt: new Date().toISOString(),
@@ -360,9 +440,9 @@ export function UploadModal({
       <div className="modal-card upload-modal">
         <div className="modal-header">
           <div>
-            <h2>上傳音樂並自動歸檔</h2>
+            <h2>上傳音樂 / ZIP 壓縮檔 / 整個資料夾</h2>
             <p className="modal-subtitle">
-              支援 FLAC、M4A、MP3、WAV、OGG，可同時拖曳同名 <code>.lrc</code> 歌詞檔自動配對
+              支援單曲、<strong>.zip 壓縮檔自動解壓</strong>或<strong>整個資料夾</strong>，會保留原有目錄結構並自動配對 <code>.lrc</code> 歌詞
             </p>
           </div>
           <button type="button" className="icon-close-btn" onClick={onClose} aria-label="關閉">
@@ -370,7 +450,7 @@ export function UploadModal({
           </button>
         </div>
 
-        <label
+        <div
           className={`dropzone ${dragOver ? "drag-over" : ""}`}
           onDragOver={(e) => {
             e.preventDefault();
@@ -385,22 +465,39 @@ export function UploadModal({
         >
           <UploadCloud size={34} />
           <div className="dropzone-text">
-            <strong>點擊選擇檔案或拖曳到此處</strong>
-            <span>系統會自動讀取內嵌封面、歌手、專輯與歌詞標籤</span>
+            <strong>拖曳音樂檔或 .zip 壓縮檔到此處</strong>
+            <span>或選擇以下方式匯入</span>
           </div>
-          <input
-            type="file"
-            multiple
-            accept="audio/*,.flac,.m4a,.mp3,.wav,.ogg,.opus,.aac,.lrc,.txt"
-            onChange={(e) => handleFiles(e.target.files)}
-            hidden
-          />
-        </label>
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", justifyContent: "center", marginTop: 6 }}>
+            <label className="secondary-btn" style={{ cursor: "pointer" }}>
+              <Music size={15} />
+              <span>選擇音樂 / ZIP 檔</span>
+              <input
+                type="file"
+                multiple
+                accept="audio/*,.flac,.m4a,.mp3,.wav,.ogg,.opus,.aac,.lrc,.txt,.zip"
+                onChange={(e) => handleFiles(e.target.files)}
+                hidden
+              />
+            </label>
+            <label className="secondary-btn" style={{ cursor: "pointer" }}>
+              <FolderUp size={15} />
+              <span>選擇整個資料夾</span>
+              <input
+                type="file"
+                multiple
+                webkitdirectory=""
+                onChange={(e) => handleFiles(e.target.files)}
+                hidden
+              />
+            </label>
+          </div>
+        </div>
 
         {parsing && (
           <div className="parsing-indicator">
             <Loader2 size={16} className="spin" />
-            <span>正在解析音訊標籤與封面...</span>
+            <span>{parseStatus || "正在解析音訊標籤與封面..."}</span>
           </div>
         )}
 
@@ -450,6 +547,12 @@ export function UploadModal({
                   </div>
                   <div className="staged-meta-line">
                     <span className="tech-badge">{item.meta.format}</span>
+                    {item.folderPath && (
+                      <span className="tech-badge" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                        <Folder size={11} />
+                        {item.folderPath}
+                      </span>
+                    )}
                     <span>{formatDuration(item.meta.duration)}</span>
                     <span>{(item.file.size / (1024 * 1024)).toFixed(1)} MB</span>
                     {item.meta.lyrics && (
@@ -496,7 +599,7 @@ export function UploadModal({
           <div className="error-banner">
             目前僅設定唯讀 API Key。若要從網頁直接上傳到 Google Drive，請在 Vercel 環境變數補上{" "}
             <code>GOOGLE_CLIENT_ID</code>、<code>GOOGLE_CLIENT_SECRET</code> 與{" "}
-            <code>GOOGLE_REFRESH_TOKEN</code>（步驟見 README）。
+            <code>GOOGLE_REFRESH_TOKEN</code>。
           </div>
         )}
 
@@ -506,7 +609,7 @@ export function UploadModal({
             <span>
               儲存目標：
               {storageMode === "gdrive"
-                ? "Google Drive 雲端硬碟"
+                ? "Google Drive 專屬資料夾（嚴格隔離）"
                 : storageMode === "r2"
                 ? "Cloudflare R2 雲端"
                 : "本機測試目錄"}
