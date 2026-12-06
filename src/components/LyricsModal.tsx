@@ -1,0 +1,310 @@
+"use client";
+
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Check,
+  ChevronDown,
+  Edit3,
+  FileText,
+  Pause,
+  Play,
+  Repeat,
+  Repeat1,
+  Shuffle,
+  SkipBack,
+  SkipForward,
+  Upload,
+} from "lucide-react";
+import { formatDuration, getActiveLyricIndex, parseLyrics } from "@/lib/lyrics";
+import { RepeatMode, Track } from "@/lib/types";
+
+interface LyricsModalProps {
+  open: boolean;
+  track: Track | null;
+  isPlaying: boolean;
+  currentTime: number;
+  duration: number;
+  shuffle: boolean;
+  repeatMode: RepeatMode;
+  onClose: () => void;
+  onTogglePlay: () => void;
+  onPrev: () => void;
+  onNext: () => void;
+  onSeek: (time: number) => void;
+  onToggleShuffle: () => void;
+  onCycleRepeat: () => void;
+  onSaveLyrics: (trackId: string, lyrics: string) => Promise<void>;
+}
+
+export function LyricsModal({
+  open,
+  track,
+  isPlaying,
+  currentTime,
+  duration,
+  shuffle,
+  repeatMode,
+  onClose,
+  onTogglePlay,
+  onPrev,
+  onNext,
+  onSeek,
+  onToggleShuffle,
+  onCycleRepeat,
+  onSaveLyrics,
+}: LyricsModalProps) {
+  const [editing, setEditing] = useState(false);
+  const [draftLyrics, setDraftLyrics] = useState("");
+  const [saving, setSaving] = useState(false);
+  const activeLineRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (track) {
+      setDraftLyrics(track.lyrics || "");
+      setEditing(false);
+    }
+  }, [track?.id]);
+
+  const parsed = useMemo(() => parseLyrics(track?.lyrics), [track?.lyrics]);
+  const activeIndex = useMemo(() => {
+    if (!parsed.isSynced) return -1;
+    return getActiveLyricIndex(parsed.lines, currentTime);
+  }, [parsed, currentTime]);
+
+  useEffect(() => {
+    if (open && !editing && activeLineRef.current) {
+      activeLineRef.current.scrollIntoView({
+        behavior: "smooth",
+        block: "center",
+      });
+    }
+  }, [activeIndex, open, editing]);
+
+  if (!open || !track) return null;
+
+  const effectiveDuration = duration || track.duration || 0;
+  const progressPct =
+    effectiveDuration > 0 ? Math.min(100, (currentTime / effectiveDuration) * 100) : 0;
+
+  const handleLrcFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    setDraftLyrics(text);
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      await onSaveLyrics(track.id, draftLyrics);
+      setEditing(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="lyrics-overlay" role="dialog" aria-modal="true" aria-label="歌詞與播放器">
+      <div
+        className="lyrics-backdrop"
+        style={{ backgroundImage: `url(/api/cover/${track.id})` }}
+      />
+      <div className="lyrics-scrim" />
+
+      <div className="lyrics-container">
+        <header className="lyrics-topbar">
+          <button
+            type="button"
+            className="ghost-btn"
+            onClick={onClose}
+            aria-label="關閉全螢幕播放器"
+          >
+            <ChevronDown size={20} />
+            <span>返回音樂庫</span>
+          </button>
+
+          <div className="lyrics-topbar-actions">
+            <button
+              type="button"
+              className="ghost-btn"
+              onClick={() => {
+                setDraftLyrics(track.lyrics || "");
+                setEditing((v) => !v);
+              }}
+            >
+              <Edit3 size={16} />
+              <span>{editing ? "取消編輯" : "編輯 / 匯入歌詞"}</span>
+            </button>
+          </div>
+        </header>
+
+        <div className="lyrics-main-grid">
+          {/* Left column: Cover & Controls */}
+          <div className="lyrics-player-col">
+            <div className="lyrics-cover-wrap">
+              <img
+                src={`/api/cover/${track.id}`}
+                alt={track.album}
+                className="lyrics-cover-img"
+              />
+            </div>
+
+            <div className="lyrics-track-info">
+              <h2>{track.title}</h2>
+              <p>
+                {track.artist} — {track.album}
+              </p>
+              <div className="lyrics-badges">
+                <span className="tech-badge">{track.format}</span>
+                {track.sampleRate && (
+                  <span className="tech-badge">
+                    {(track.sampleRate / 1000).toFixed(1)} kHz
+                  </span>
+                )}
+                {track.bitrate && (
+                  <span className="tech-badge">{track.bitrate} kbps</span>
+                )}
+              </div>
+            </div>
+
+            <div className="lyrics-progress-box">
+              <input
+                type="range"
+                min={0}
+                max={effectiveDuration || 100}
+                step={0.1}
+                value={Math.min(currentTime, effectiveDuration || 100)}
+                onChange={(e) => onSeek(Number(e.target.value))}
+                className="island-scrubber"
+                style={{
+                  background: `linear-gradient(to right, #f59e0b ${progressPct}%, rgba(255,255,255,0.18) ${progressPct}%)`,
+                }}
+              />
+              <div className="lyrics-time-row">
+                <span>{formatDuration(currentTime)}</span>
+                <span>{formatDuration(effectiveDuration)}</span>
+              </div>
+            </div>
+
+            <div className="lyrics-controls">
+              <button
+                type="button"
+                className={`ctrl-btn ${shuffle ? "active" : ""}`}
+                onClick={onToggleShuffle}
+                aria-label="隨機播放"
+              >
+                <Shuffle size={18} />
+              </button>
+              <button
+                type="button"
+                className="ctrl-btn"
+                onClick={onPrev}
+                aria-label="上一首"
+              >
+                <SkipBack size={24} />
+              </button>
+              <button
+                type="button"
+                className="play-btn-lg"
+                onClick={onTogglePlay}
+                aria-label={isPlaying ? "暫停" : "播放"}
+              >
+                {isPlaying ? <Pause size={26} /> : <Play size={26} />}
+              </button>
+              <button
+                type="button"
+                className="ctrl-btn"
+                onClick={onNext}
+                aria-label="下一首"
+              >
+                <SkipForward size={24} />
+              </button>
+              <button
+                type="button"
+                className={`ctrl-btn ${repeatMode !== "off" ? "active" : ""}`}
+                onClick={onCycleRepeat}
+                aria-label="循環模式"
+              >
+                {repeatMode === "one" ? <Repeat1 size={18} /> : <Repeat size={18} />}
+              </button>
+            </div>
+          </div>
+
+          {/* Right column: Synced Lyrics or Editor */}
+          <div className="lyrics-scroll-col">
+            {editing ? (
+              <div className="lyrics-editor-box">
+                <div className="lyrics-editor-header">
+                  <h3>編輯或貼上 LRC 動態歌詞</h3>
+                  <label className="upload-lrc-btn">
+                    <Upload size={14} />
+                    <span>選擇 .lrc 檔</span>
+                    <input
+                      type="file"
+                      accept=".lrc,.txt"
+                      onChange={handleLrcFileUpload}
+                      hidden
+                    />
+                  </label>
+                </div>
+                <textarea
+                  value={draftLyrics}
+                  onChange={(e) => setDraftLyrics(e.target.value)}
+                  placeholder={`支援標準 LRC 時間軸格式，例如：\n[00:12.50]第一句歌詞\n[00:18.20]第二句歌詞\n\n或直接貼上純文字歌詞`}
+                  className="lyrics-textarea"
+                />
+                <div className="lyrics-editor-footer">
+                  <button
+                    type="button"
+                    className="primary-btn"
+                    onClick={handleSave}
+                    disabled={saving}
+                  >
+                    <Check size={16} />
+                    <span>{saving ? "儲存中..." : "儲存歌詞"}</span>
+                  </button>
+                </div>
+              </div>
+            ) : parsed.lines.length === 0 ? (
+              <div className="lyrics-empty">
+                <FileText size={40} strokeWidth={1.5} />
+                <p>這首歌曲尚未包含歌詞</p>
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  onClick={() => setEditing(true)}
+                >
+                  貼上歌詞或匯入 .lrc
+                </button>
+              </div>
+            ) : (
+              <div className="lyrics-lines-list">
+                {parsed.lines.map((line, i) => {
+                  const isActive = parsed.isSynced && i === activeIndex;
+                  const isPast = parsed.isSynced && activeIndex > i;
+                  return (
+                    <button
+                      key={`${i}-${line.time}`}
+                      ref={isActive ? activeLineRef : null}
+                      type="button"
+                      className={`lyric-line ${isActive ? "active" : ""} ${
+                        isPast ? "past" : ""
+                      } ${parsed.isSynced ? "clickable" : ""}`}
+                      onClick={() => {
+                        if (parsed.isSynced && line.time >= 0) {
+                          onSeek(line.time);
+                        }
+                      }}
+                    >
+                      {line.text}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

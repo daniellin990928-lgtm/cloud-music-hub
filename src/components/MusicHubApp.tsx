@@ -1,0 +1,902 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Disc3,
+  FolderPlus,
+  ListMusic,
+  Lock,
+  Mic2,
+  Music2,
+  Pause,
+  Play,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+  Upload,
+  User,
+} from "lucide-react";
+import { formatDuration } from "@/lib/lyrics";
+import { Playlist, RepeatMode, Track } from "@/lib/types";
+import { DynamicIsland } from "./DynamicIsland";
+import { LyricsModal } from "./LyricsModal";
+import { UploadModal } from "./UploadModal";
+
+type ActiveTab = "tracks" | "albums" | "artists" | "playlists";
+
+export function MusicHubApp() {
+  const [tracks, setTracks] = useState<Track[]>([]);
+  const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [storageMode, setStorageMode] = useState<"r2" | "local">("local");
+  const [adminProtected, setAdminProtected] = useState(false);
+  const [adminPassword, setAdminPassword] = useState("");
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authDraft, setAuthDraft] = useState("");
+  const [loading, setLoading] = useState(true);
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>("tracks");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedFilter, setSelectedFilter] = useState<{
+    type: "album" | "artist" | "playlist";
+    value: string;
+    label: string;
+  } | null>(null);
+
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [lyricsOpen, setLyricsOpen] = useState(false);
+  const [newPlaylistName, setNewPlaylistName] = useState("");
+  const [playlistMenuTrackId, setPlaylistMenuTrackId] = useState<string | null>(null);
+
+  // Player state
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const [queue, setQueue] = useState<Track[]>([]);
+  const [currentIndex, setCurrentIndex] = useState<number>(-1);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [shuffle, setShuffle] = useState(false);
+  const [repeatMode, setRepeatMode] = useState<RepeatMode>("off");
+
+  const currentTrack =
+    currentIndex >= 0 && currentIndex < queue.length ? queue[currentIndex] : null;
+
+  useEffect(() => {
+    const savedPw = sessionStorage.getItem("cmh_admin_pw") || "";
+    if (savedPw) setAdminPassword(savedPw);
+
+    fetch("/api/library")
+      .then((res) => res.json())
+      .then((data) => {
+        setTracks(data.tracks || []);
+        setPlaylists(data.playlists || []);
+        setStorageMode(data.storageMode || "local");
+        setAdminProtected(Boolean(data.adminProtected));
+      })
+      .catch((err) => console.error("Failed to load library:", err))
+      .finally(() => setLoading(false));
+  }, []);
+
+  const playTrackFromList = useCallback(
+    (track: Track, list: Track[]) => {
+      const idx = list.findIndex((t) => t.id === track.id);
+      setQueue(list);
+      setCurrentIndex(idx >= 0 ? idx : 0);
+      setIsPlaying(true);
+    },
+    []
+  );
+
+  const handleNext = useCallback(() => {
+    if (queue.length === 0) return;
+    if (repeatMode === "one" && audioRef.current) {
+      audioRef.current.currentTime = 0;
+      audioRef.current.play().catch(() => {});
+      return;
+    }
+    if (shuffle && queue.length > 1) {
+      let nextIdx = Math.floor(Math.random() * queue.length);
+      if (nextIdx === currentIndex) {
+        nextIdx = (currentIndex + 1) % queue.length;
+      }
+      setCurrentIndex(nextIdx);
+      setIsPlaying(true);
+      return;
+    }
+    if (currentIndex + 1 < queue.length) {
+      setCurrentIndex(currentIndex + 1);
+      setIsPlaying(true);
+    } else if (repeatMode === "all") {
+      setCurrentIndex(0);
+      setIsPlaying(true);
+    } else {
+      setIsPlaying(false);
+    }
+  }, [queue.length, currentIndex, repeatMode, shuffle]);
+
+  const handlePrev = useCallback(() => {
+    if (queue.length === 0) return;
+    if (audioRef.current && audioRef.current.currentTime > 3) {
+      audioRef.current.currentTime = 0;
+      return;
+    }
+    if (currentIndex > 0) {
+      setCurrentIndex(currentIndex - 1);
+      setIsPlaying(true);
+    } else if (repeatMode === "all") {
+      setCurrentIndex(queue.length - 1);
+      setIsPlaying(true);
+    }
+  }, [queue.length, currentIndex, repeatMode]);
+
+  const handleTogglePlay = useCallback(() => {
+    const audio = audioRef.current;
+    if (!audio || !currentTrack) return;
+    if (audio.paused) {
+      audio.play().catch(() => {});
+    } else {
+      audio.pause();
+    }
+  }, [currentTrack]);
+
+  const handleSeek = useCallback((time: number) => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.currentTime = time;
+    setCurrentTime(time);
+  }, []);
+
+  // Load new track source when currentTrack changes
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || !currentTrack) return;
+    audio.src = `/api/stream/${currentTrack.id}`;
+    audio.load();
+    if (isPlaying) {
+      audio.play().catch(() => setIsPlaying(false));
+    }
+  }, [currentTrack?.id]);
+
+  // iOS Dynamic Island & Lock Screen integration via Media Session API
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    if (!currentTrack) return;
+
+    const origin = window.location.origin;
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: currentTrack.title,
+      artist: currentTrack.artist,
+      album: currentTrack.album,
+      artwork: [
+        {
+          src: `${origin}/api/cover/${currentTrack.id}`,
+          sizes: "512x512",
+          type: "image/png",
+        },
+      ],
+    });
+
+    navigator.mediaSession.setActionHandler("play", () => {
+      audioRef.current?.play().catch(() => {});
+    });
+    navigator.mediaSession.setActionHandler("pause", () => {
+      audioRef.current?.pause();
+    });
+    navigator.mediaSession.setActionHandler("previoustrack", handlePrev);
+    navigator.mediaSession.setActionHandler("nexttrack", handleNext);
+    navigator.mediaSession.setActionHandler("seekto", (details) => {
+      if (typeof details.seekTime === "number") {
+        handleSeek(details.seekTime);
+      }
+    });
+    navigator.mediaSession.setActionHandler("seekbackward", (details) => {
+      const offset = details.seekOffset || 10;
+      if (audioRef.current) {
+        handleSeek(Math.max(0, audioRef.current.currentTime - offset));
+      }
+    });
+    navigator.mediaSession.setActionHandler("seekforward", (details) => {
+      const offset = details.seekOffset || 10;
+      if (audioRef.current) {
+        handleSeek(Math.min(duration || 9999, audioRef.current.currentTime + offset));
+      }
+    });
+  }, [currentTrack, handleNext, handlePrev, handleSeek, duration]);
+
+  // Update Media Session position state for Dynamic Island progress bar
+  useEffect(() => {
+    if (
+      typeof navigator === "undefined" ||
+      !("mediaSession" in navigator) ||
+      !navigator.mediaSession.setPositionState ||
+      !currentTrack
+    ) {
+      return;
+    }
+    const effectiveDur = duration || currentTrack.duration || 0;
+    if (effectiveDur > 0 && currentTime <= effectiveDur) {
+      try {
+        navigator.mediaSession.setPositionState({
+          duration: effectiveDur,
+          playbackRate: 1,
+          position: currentTime,
+        });
+      } catch {
+        // ignore invalid state during track transitions
+      }
+    }
+  }, [currentTime, duration, currentTrack]);
+
+  // Derived collections (auto-archived by album & artist)
+  const albums = useMemo(() => {
+    const map = new Map<
+      string,
+      { name: string; artist: string; coverTrackId: string; tracks: Track[] }
+    >();
+    for (const t of tracks) {
+      const key = `${t.album}__${t.albumArtist || t.artist}`;
+      const existing = map.get(key);
+      if (existing) {
+        existing.tracks.push(t);
+      } else {
+        map.set(key, {
+          name: t.album,
+          artist: t.albumArtist || t.artist,
+          coverTrackId: t.id,
+          tracks: [t],
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [tracks]);
+
+  const artists = useMemo(() => {
+    const map = new Map<
+      string,
+      { name: string; coverTrackId: string; tracks: Track[] }
+    >();
+    for (const t of tracks) {
+      const existing = map.get(t.artist);
+      if (existing) {
+        existing.tracks.push(t);
+      } else {
+        map.set(t.artist, {
+          name: t.artist,
+          coverTrackId: t.id,
+          tracks: [t],
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [tracks]);
+
+  const filteredTracks = useMemo(() => {
+    let base = tracks;
+    if (selectedFilter) {
+      if (selectedFilter.type === "album") {
+        base = base.filter((t) => t.album === selectedFilter.value);
+      } else if (selectedFilter.type === "artist") {
+        base = base.filter((t) => t.artist === selectedFilter.value);
+      } else if (selectedFilter.type === "playlist") {
+        const pl = playlists.find((p) => p.id === selectedFilter.value);
+        const idSet = new Set(pl?.trackIds || []);
+        base = base.filter((t) => idSet.has(t.id));
+      }
+    }
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter(
+      (t) =>
+        t.title.toLowerCase().includes(q) ||
+        t.artist.toLowerCase().includes(q) ||
+        t.album.toLowerCase().includes(q) ||
+        t.format.toLowerCase().includes(q)
+    );
+  }, [tracks, playlists, selectedFilter, searchQuery]);
+
+  const handleSaveLyrics = async (trackId: string, lyrics: string) => {
+    const res = await fetch(`/api/tracks/${trackId}`, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        ...(adminPassword ? { "x-admin-password": adminPassword } : {}),
+      },
+      body: JSON.stringify({ lyrics }),
+    });
+    if (res.status === 401) {
+      setAuthModalOpen(true);
+      return;
+    }
+    if (res.ok) {
+      const data = await res.json();
+      setTracks(data.tracks);
+      setQueue((prev) =>
+        prev.map((t) => (t.id === trackId ? data.track : t))
+      );
+    }
+  };
+
+  const handleDeleteTrack = async (trackId: string) => {
+    if (!confirm("確定要從雲端刪除這首歌嗎？")) return;
+    const res = await fetch(`/api/tracks/${trackId}`, {
+      method: "DELETE",
+      headers: adminPassword ? { "x-admin-password": adminPassword } : {},
+    });
+    if (res.status === 401) {
+      setAuthModalOpen(true);
+      return;
+    }
+    if (res.ok) {
+      const data = await res.json();
+      setTracks(data.tracks);
+      setPlaylists(data.playlists);
+      setQueue((prev) => prev.filter((t) => t.id !== trackId));
+    }
+  };
+
+  const handleCreatePlaylist = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newPlaylistName.trim()) return;
+    const res = await fetch("/api/library", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(adminPassword ? { "x-admin-password": adminPassword } : {}),
+      },
+      body: JSON.stringify({ action: "createPlaylist", name: newPlaylistName }),
+    });
+    if (res.status === 401) {
+      setAuthModalOpen(true);
+      return;
+    }
+    if (res.ok) {
+      const data = await res.json();
+      setPlaylists(data.playlists);
+      setNewPlaylistName("");
+    }
+  };
+
+  const handleToggleTrackInPlaylist = async (playlistId: string, trackId: string) => {
+    const res = await fetch("/api/library", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(adminPassword ? { "x-admin-password": adminPassword } : {}),
+      },
+      body: JSON.stringify({
+        action: "toggleTrackInPlaylist",
+        playlistId,
+        trackId,
+      }),
+    });
+    if (res.status === 401) {
+      setAuthModalOpen(true);
+      return;
+    }
+    if (res.ok) {
+      const data = await res.json();
+      setPlaylists(data.playlists);
+    }
+  };
+
+  const totalSizeMB = useMemo(
+    () => (tracks.reduce((acc, t) => acc + (t.fileSize || 0), 0) / (1024 * 1024)).toFixed(1),
+    [tracks]
+  );
+
+  return (
+    <div className="hub-shell">
+      <audio
+        ref={audioRef}
+        preload="metadata"
+        onPlay={() => setIsPlaying(true)}
+        onPause={() => setIsPlaying(false)}
+        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+        onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
+        onEnded={handleNext}
+      />
+
+      {/* Top Dynamic Island */}
+      <DynamicIsland
+        track={currentTrack}
+        isPlaying={isPlaying}
+        currentTime={currentTime}
+        duration={duration}
+        storageMode={storageMode}
+        onTogglePlay={handleTogglePlay}
+        onPrev={handlePrev}
+        onNext={handleNext}
+        onSeek={handleSeek}
+        onOpenLyrics={() => setLyricsOpen(true)}
+      />
+
+      {/* Sidebar */}
+      <aside className="hub-sidebar">
+        <div className="brand-block">
+          <div className="brand-icon">
+            <Music2 size={20} />
+          </div>
+          <div>
+            <h1>Music Hub</h1>
+            <span className="brand-sub">
+              {tracks.length} 首 · {totalSizeMB} MB
+            </span>
+          </div>
+        </div>
+
+        <nav className="nav-list" aria-label="音樂庫導覽">
+          <button
+            type="button"
+            className={`nav-item ${activeTab === "tracks" && !selectedFilter ? "active" : ""}`}
+            onClick={() => {
+              setActiveTab("tracks");
+              setSelectedFilter(null);
+            }}
+          >
+            <Music2 size={18} />
+            <span>所有歌曲</span>
+          </button>
+          <button
+            type="button"
+            className={`nav-item ${activeTab === "albums" ? "active" : ""}`}
+            onClick={() => {
+              setActiveTab("albums");
+              setSelectedFilter(null);
+            }}
+          >
+            <Disc3 size={18} />
+            <span>專輯歸檔</span>
+          </button>
+          <button
+            type="button"
+            className={`nav-item ${activeTab === "artists" ? "active" : ""}`}
+            onClick={() => {
+              setActiveTab("artists");
+              setSelectedFilter(null);
+            }}
+          >
+            <User size={18} />
+            <span>歌手分類</span>
+          </button>
+          <button
+            type="button"
+            className={`nav-item ${activeTab === "playlists" ? "active" : ""}`}
+            onClick={() => {
+              setActiveTab("playlists");
+              setSelectedFilter(null);
+            }}
+          >
+            <ListMusic size={18} />
+            <span>播放清單</span>
+          </button>
+        </nav>
+
+        <div className="sidebar-footer">
+          <button
+            type="button"
+            className="primary-btn full-width"
+            onClick={() => setUploadOpen(true)}
+          >
+            <Upload size={16} />
+            <span>上傳音樂</span>
+          </button>
+          {adminProtected && (
+            <button
+              type="button"
+              className="ghost-btn full-width"
+              onClick={() => setAuthModalOpen(true)}
+            >
+              <Lock size={15} />
+              <span>{adminPassword ? "已驗證管理權限" : "輸入管理密碼"}</span>
+            </button>
+          )}
+        </div>
+      </aside>
+
+      {/* Main Content */}
+      <main className="hub-main">
+        <header className="main-header">
+          <div className="search-box">
+            <Search size={17} />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="搜尋歌名、歌手、專輯或 FLAC / M4A / MP3..."
+            />
+          </div>
+
+          <div className="mobile-actions">
+            <button
+              type="button"
+              className="primary-btn"
+              onClick={() => setUploadOpen(true)}
+            >
+              <Upload size={16} />
+              <span>上傳</span>
+            </button>
+          </div>
+        </header>
+
+        {/* Mobile Tab Pills */}
+        <div className="mobile-tabs">
+          {(
+            [
+              ["tracks", "歌曲"],
+              ["albums", "專輯"],
+              ["artists", "歌手"],
+              ["playlists", "清單"],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              className={`mobile-tab ${activeTab === key ? "active" : ""}`}
+              onClick={() => {
+                setActiveTab(key);
+                setSelectedFilter(null);
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {selectedFilter && (
+          <div className="filter-banner">
+            <div>
+              <span className="filter-label">目前檢視</span>
+              <strong>{selectedFilter.label}</strong>
+            </div>
+            <button
+              type="button"
+              className="secondary-btn"
+              onClick={() => setSelectedFilter(null)}
+            >
+              顯示全部
+            </button>
+          </div>
+        )}
+
+        {loading ? (
+          <div className="empty-state">
+            <Disc3 size={36} className="spin" />
+            <p>正在載入雲端音樂庫...</p>
+          </div>
+        ) : activeTab === "albums" && !selectedFilter ? (
+          albums.length === 0 ? (
+            <div className="empty-state">
+              <Disc3 size={40} strokeWidth={1.5} />
+              <p>還沒有專輯，上傳音樂後會自動依標籤歸檔！</p>
+            </div>
+          ) : (
+            <div className="card-grid">
+              {albums.map((alb) => (
+                <button
+                  key={`${alb.name}-${alb.artist}`}
+                  type="button"
+                  className="archive-card"
+                  onClick={() => {
+                    setSelectedFilter({
+                      type: "album",
+                      value: alb.name,
+                      label: `專輯：${alb.name}`,
+                    });
+                    setActiveTab("tracks");
+                  }}
+                >
+                  <img
+                    src={`/api/cover/${alb.coverTrackId}`}
+                    alt={alb.name}
+                    className="archive-cover"
+                  />
+                  <div className="archive-title">{alb.name}</div>
+                  <div className="archive-sub">
+                    {alb.artist} · {alb.tracks.length} 首
+                  </div>
+                </button>
+              ))}
+            </div>
+          )
+        ) : activeTab === "artists" && !selectedFilter ? (
+          artists.length === 0 ? (
+            <div className="empty-state">
+              <User size={40} strokeWidth={1.5} />
+              <p>還沒有歌手資料，上傳音樂後會自動分類！</p>
+            </div>
+          ) : (
+            <div className="card-grid">
+              {artists.map((art) => (
+                <button
+                  key={art.name}
+                  type="button"
+                  className="archive-card"
+                  onClick={() => {
+                    setSelectedFilter({
+                      type: "artist",
+                      value: art.name,
+                      label: `歌手：${art.name}`,
+                    });
+                    setActiveTab("tracks");
+                  }}
+                >
+                  <img
+                    src={`/api/cover/${art.coverTrackId}`}
+                    alt={art.name}
+                    className="archive-cover round"
+                  />
+                  <div className="archive-title">{art.name}</div>
+                  <div className="archive-sub">{art.tracks.length} 首歌曲</div>
+                </button>
+              ))}
+            </div>
+          )
+        ) : activeTab === "playlists" && !selectedFilter ? (
+          <div className="playlists-section">
+            <form className="playlist-form" onSubmit={handleCreatePlaylist}>
+              <input
+                type="text"
+                value={newPlaylistName}
+                onChange={(e) => setNewPlaylistName(e.target.value)}
+                placeholder="輸入新播放清單名稱（例如：通勤無損精選）"
+              />
+              <button type="submit" className="primary-btn">
+                <FolderPlus size={16} />
+                <span>建立清單</span>
+              </button>
+            </form>
+
+            {playlists.length === 0 ? (
+              <div className="empty-state">
+                <ListMusic size={40} strokeWidth={1.5} />
+                <p>尚未建立任何播放清單</p>
+              </div>
+            ) : (
+              <div className="card-grid">
+                {playlists.map((pl) => {
+                  const firstId = pl.trackIds[0];
+                  return (
+                    <button
+                      key={pl.id}
+                      type="button"
+                      className="archive-card"
+                      onClick={() => {
+                        setSelectedFilter({
+                          type: "playlist",
+                          value: pl.id,
+                          label: `播放清單：${pl.name}`,
+                        });
+                        setActiveTab("tracks");
+                      }}
+                    >
+                      {firstId ? (
+                        <img
+                          src={`/api/cover/${firstId}`}
+                          alt={pl.name}
+                          className="archive-cover"
+                        />
+                      ) : (
+                        <div className="archive-cover placeholder">
+                          <ListMusic size={32} />
+                        </div>
+                      )}
+                      <div className="archive-title">{pl.name}</div>
+                      <div className="archive-sub">{pl.trackIds.length} 首歌曲</div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ) : filteredTracks.length === 0 ? (
+          <div className="empty-state">
+            <Sparkles size={40} strokeWidth={1.5} />
+            <h3>你的私人雲端音樂庫準備好了</h3>
+            <p>點擊右上角「上傳音樂」，把 FLAC、M4A、MP3 或 .lrc 歌詞拖進去即可自動歸檔</p>
+            <button
+              type="button"
+              className="primary-btn"
+              onClick={() => setUploadOpen(true)}
+            >
+              <Upload size={16} />
+              <span>立即上傳第一首歌</span>
+            </button>
+          </div>
+        ) : (
+          <div className="track-list">
+            {filteredTracks.map((track, idx) => {
+              const isCurrent = currentTrack?.id === track.id;
+              return (
+                <div
+                  key={track.id}
+                  className={`track-row ${isCurrent ? "playing" : ""}`}
+                >
+                  <button
+                    type="button"
+                    className="track-play-area"
+                    onClick={() => {
+                      if (isCurrent) {
+                        handleTogglePlay();
+                      } else {
+                        playTrackFromList(track, filteredTracks);
+                      }
+                    }}
+                  >
+                    <span className="track-index">
+                      {isCurrent && isPlaying ? (
+                        <Pause size={15} />
+                      ) : isCurrent ? (
+                        <Play size={15} />
+                      ) : (
+                        idx + 1
+                      )}
+                    </span>
+                    <img
+                      src={`/api/cover/${track.id}`}
+                      alt={track.album}
+                      className="track-cover"
+                    />
+                    <div className="track-titles">
+                      <div className="track-name">{track.title}</div>
+                      <div className="track-sub">
+                        {track.artist} · {track.album}
+                      </div>
+                    </div>
+                  </button>
+
+                  <div className="track-badges">
+                    <span className="tech-badge">{track.format}</span>
+                    {track.lyrics && (
+                      <button
+                        type="button"
+                        className="lyric-tag clickable"
+                        onClick={() => {
+                          if (!isCurrent) {
+                            playTrackFromList(track, filteredTracks);
+                          }
+                          setLyricsOpen(true);
+                        }}
+                        title="查看歌詞"
+                      >
+                        <Mic2 size={11} />
+                        <span>{track.hasSyncedLyrics ? "LRC" : "詞"}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="track-duration">
+                    {formatDuration(track.duration)}
+                  </div>
+
+                  <div className="track-actions">
+                    <div className="playlist-dropdown-wrap">
+                      <button
+                        type="button"
+                        className="row-icon-btn"
+                        onClick={() =>
+                          setPlaylistMenuTrackId(
+                            playlistMenuTrackId === track.id ? null : track.id
+                          )
+                        }
+                        title="加入播放清單"
+                        aria-label="加入播放清單"
+                      >
+                        <Plus size={16} />
+                      </button>
+                      {playlistMenuTrackId === track.id && (
+                        <div className="playlist-popover">
+                          <div className="popover-title">加入播放清單</div>
+                          {playlists.length === 0 ? (
+                            <div className="popover-empty">請先在「播放清單」分頁建立清單</div>
+                          ) : (
+                            playlists.map((pl) => {
+                              const included = pl.trackIds.includes(track.id);
+                              return (
+                                <button
+                                  key={pl.id}
+                                  type="button"
+                                  className={`popover-item ${included ? "included" : ""}`}
+                                  onClick={() => {
+                                    handleToggleTrackInPlaylist(pl.id, track.id);
+                                    setPlaylistMenuTrackId(null);
+                                  }}
+                                >
+                                  <span>{pl.name}</span>
+                                  <span>{included ? "✓" : "+"}</span>
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      className="row-icon-btn danger"
+                      onClick={() => handleDeleteTrack(track.id)}
+                      title="刪除歌曲"
+                      aria-label="刪除歌曲"
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </main>
+
+      {/* Modals */}
+      <UploadModal
+        open={uploadOpen}
+        storageMode={storageMode}
+        adminPassword={adminPassword}
+        onClose={() => setUploadOpen(false)}
+        onUploaded={(nextTracks) => setTracks(nextTracks)}
+        onNeedAuth={() => setAuthModalOpen(true)}
+      />
+
+      <LyricsModal
+        open={lyricsOpen}
+        track={currentTrack}
+        isPlaying={isPlaying}
+        currentTime={currentTime}
+        duration={duration}
+        shuffle={shuffle}
+        repeatMode={repeatMode}
+        onClose={() => setLyricsOpen(false)}
+        onTogglePlay={handleTogglePlay}
+        onPrev={handlePrev}
+        onNext={handleNext}
+        onSeek={handleSeek}
+        onToggleShuffle={() => setShuffle((s) => !s)}
+        onCycleRepeat={() =>
+          setRepeatMode((m) => (m === "off" ? "all" : m === "all" ? "one" : "off"))
+        }
+        onSaveLyrics={handleSaveLyrics}
+      />
+
+      {authModalOpen && (
+        <div className="modal-overlay" role="dialog" aria-modal="true">
+          <div className="modal-card auth-modal">
+            <div className="modal-header">
+              <h2>管理員密碼驗證</h2>
+            </div>
+            <p className="modal-subtitle">
+              此音樂庫已啟用寫入保護，請輸入環境變數 <code>ADMIN_PASSWORD</code> 設定的密碼以進行上傳或修改。
+            </p>
+            <input
+              type="password"
+              value={authDraft}
+              onChange={(e) => setAuthDraft(e.target.value)}
+              placeholder="輸入管理密碼"
+              className="auth-input"
+            />
+            <div className="modal-footer-btns" style={{ marginTop: 16, justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={() => setAuthModalOpen(false)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="primary-btn"
+                onClick={() => {
+                  setAdminPassword(authDraft);
+                  sessionStorage.setItem("cmh_admin_pw", authDraft);
+                  setAuthModalOpen(false);
+                }}
+              >
+                確認
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
