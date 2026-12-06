@@ -41,26 +41,53 @@ export async function GET(
 
     if (id.startsWith("gd_")) {
       const fileId = id.slice(3);
-      const gdRes = await fetchGDriveMedia(fileId, "bytes=0-1048575");
-      if (gdRes.ok || gdRes.status === 206) {
-        const arr = new Uint8Array(await gdRes.arrayBuffer());
-        const meta = await parseBuffer(arr);
-        const pic = meta.common.picture?.[0];
-        if (pic) {
-          return new NextResponse(Buffer.from(pic.data), {
+      const ck = req.nextUrl.searchParams.get("ck") || "";
+
+      // Fast path: if folder already has cover.jpg / folder.jpg, fetch that small image directly
+      if (ck.startsWith("gdrive://")) {
+        const imgId = ck.replace("gdrive://", "");
+        const imgRes = await fetchGDriveMedia(imgId);
+        if (imgRes.ok) {
+          const buf = Buffer.from(await imgRes.arrayBuffer());
+          const ct = imgRes.headers.get("content-type") || "image/jpeg";
+          return new NextResponse(buf, {
             status: 200,
             headers: {
-              "Content-Type": pic.format || "image/jpeg",
-              "Cache-Control": "public, max-age=604800",
+              "Content-Type": ct,
+              "Cache-Control": "private, max-age=2592000, immutable",
             },
           });
         }
       }
+
+      // Fast Range path: try first 256 KB first (75% smaller than 1 MB), fallback to 1 MB only if needed
+      for (const range of ["bytes=0-262143", "bytes=0-1048575"]) {
+        const gdRes = await fetchGDriveMedia(fileId, range);
+        if (gdRes.ok || gdRes.status === 206) {
+          const arr = new Uint8Array(await gdRes.arrayBuffer());
+          try {
+            const meta = await parseBuffer(arr);
+            const pic = meta.common.picture?.[0];
+            if (pic) {
+              return new NextResponse(Buffer.from(pic.data), {
+                status: 200,
+                headers: {
+                  "Content-Type": pic.format || "image/jpeg",
+                  "Cache-Control": "private, max-age=2592000, immutable",
+                },
+              });
+            }
+          } catch {
+            // partial buffer parse failed, try larger range
+          }
+        }
+      }
+
       return new NextResponse(FALLBACK_SVG, {
         status: 200,
         headers: {
           "Content-Type": "image/svg+xml",
-          "Cache-Control": "public, max-age=86400",
+          "Cache-Control": "private, max-age=86400",
         },
       });
     }
