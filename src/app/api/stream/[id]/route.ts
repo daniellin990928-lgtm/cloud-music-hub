@@ -70,6 +70,7 @@ export async function GET(
       if (!outHeaders.has("accept-ranges")) {
         outHeaders.set("accept-ranges", "bytes");
       }
+      outHeaders.set("cache-control", "private, max-age=86400");
 
       return new NextResponse(gdRes.body, {
         status: gdRes.status,

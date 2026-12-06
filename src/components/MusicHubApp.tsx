@@ -74,6 +74,9 @@ export function MusicHubApp() {
   // Player state
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const loadedTrackIdRef = useRef<string | null>(null);
+  const blobCacheRef = useRef<Map<string, string>>(new Map());
+  const prebufferAbortRef = useRef<AbortController | null>(null);
+  const [bufferedPct, setBufferedPct] = useState(0);
   const [spectralCutoffKhz, setSpectralCutoffKhz] = useState<number | null>(null);
   const [queue, setQueue] = useState<Track[]>([]);
   const [currentIndex, setCurrentIndex] = useState<number>(-1);
@@ -86,29 +89,82 @@ export function MusicHubApp() {
   const currentTrack =
     currentIndex >= 0 && currentIndex < queue.length ? queue[currentIndex] : null;
 
-  const startAudioForTrack = useCallback((track: Track) => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    setLibraryError(null);
-    const streamUrl = `/api/stream/${track.id}?fmt=${encodeURIComponent(track.format || "")}`;
-    if (loadedTrackIdRef.current !== track.id || !audio.src) {
-      loadedTrackIdRef.current = track.id;
-      audio.src = streamUrl;
-      audio.load();
+  const prebufferTrack = useCallback((track: Track) => {
+    if (blobCacheRef.current.has(track.id)) return;
+    if (prebufferAbortRef.current) {
+      prebufferAbortRef.current.abort();
     }
-    const p = audio.play();
-    if (p && typeof p.catch === "function") {
-      p.catch((err) => {
-        console.warn("Playback failed:", err);
-        setIsPlaying(false);
-        if (err?.name === "NotSupportedError") {
-          setLibraryError(`瀏覽器不支援直接播放此格式 (${track.format})，建議使用 FLAC / MP3 / AAC M4A`);
-        } else if (err?.name !== "AbortError") {
-          setLibraryError("播放失敗，請再點一次播放鍵或檢查網路連線");
-        }
-      });
+    const controller = new AbortController();
+    prebufferAbortRef.current = controller;
+
+    const url = `/api/stream/${track.id}?fmt=${encodeURIComponent(track.format || "")}`;
+    // Step 1: Warm up the first 1/3 of the file into browser HTTP cache immediately
+    if (track.fileSize && track.fileSize > 1024 * 1024) {
+      const oneThirdEnd = Math.floor(track.fileSize / 3);
+      fetch(url, {
+        headers: { Range: `bytes=0-${oneThirdEnd}` },
+        signal: controller.signal,
+      }).catch(() => {});
+    }
+
+    // Step 2: Background cache full file (for files <= 80 MB) so replays & next tracks are 100% local
+    if (!track.fileSize || track.fileSize <= 80 * 1024 * 1024) {
+      fetch(url, { signal: controller.signal })
+        .then((res) => (res.ok ? res.blob() : null))
+        .then((blob) => {
+          if (!blob || controller.signal.aborted) return;
+          if (blobCacheRef.current.size >= 5) {
+            const oldestKey = blobCacheRef.current.keys().next().value;
+            if (oldestKey) {
+              const oldUrl = blobCacheRef.current.get(oldestKey);
+              if (oldUrl) URL.revokeObjectURL(oldUrl);
+              blobCacheRef.current.delete(oldestKey);
+            }
+          }
+          blobCacheRef.current.set(track.id, URL.createObjectURL(blob));
+        })
+        .catch(() => {});
     }
   }, []);
+
+  const startAudioForTrack = useCallback(
+    (track: Track) => {
+      const audio = audioRef.current;
+      if (!audio) return;
+      setLibraryError(null);
+      setBufferedPct(blobCacheRef.current.has(track.id) ? 100 : 0);
+
+      const cachedBlobUrl = blobCacheRef.current.get(track.id);
+      const streamUrl =
+        cachedBlobUrl ||
+        `/api/stream/${track.id}?fmt=${encodeURIComponent(track.format || "")}`;
+
+      if (loadedTrackIdRef.current !== track.id || !audio.src) {
+        loadedTrackIdRef.current = track.id;
+        audio.src = streamUrl;
+        audio.load();
+      }
+      if (!cachedBlobUrl) {
+        prebufferTrack(track);
+      }
+
+      const p = audio.play();
+      if (p && typeof p.catch === "function") {
+        p.catch((err) => {
+          console.warn("Playback failed:", err);
+          setIsPlaying(false);
+          if (err?.name === "NotSupportedError") {
+            setLibraryError(
+              `瀏覽器不支援直接播放此格式 (${track.format})，建議使用 FLAC / MP3 / AAC M4A`
+            );
+          } else if (err?.name !== "AbortError") {
+            setLibraryError("播放失敗，請再點一次播放鍵或檢查網路連線");
+          }
+        });
+      }
+    },
+    [prebufferTrack]
+  );
 
   const fetchLibrary = useCallback(() => {
     setLoading(true);
@@ -837,10 +893,24 @@ export function MusicHubApp() {
     <div className="hub-shell">
       <audio
         ref={audioRef}
-        preload="metadata"
+        preload="auto"
         onPlay={() => setIsPlaying(true)}
         onPause={() => setIsPlaying(false)}
-        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+        onProgress={(e) => {
+          const el = e.currentTarget;
+          if (el.duration > 0 && el.buffered.length > 0) {
+            const end = el.buffered.end(el.buffered.length - 1);
+            setBufferedPct(Math.min(100, Math.round((end / el.duration) * 100)));
+          }
+        }}
+        onTimeUpdate={(e) => {
+          const el = e.currentTarget;
+          setCurrentTime(el.currentTime);
+          if (el.duration > 0 && el.buffered.length > 0) {
+            const end = el.buffered.end(el.buffered.length - 1);
+            setBufferedPct(Math.min(100, Math.round((end / el.duration) * 100)));
+          }
+        }}
         onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
         onEnded={handleNext}
         onError={() => {
@@ -857,6 +927,7 @@ export function MusicHubApp() {
         isPlaying={isPlaying}
         currentTime={currentTime}
         duration={duration}
+        bufferedPct={bufferedPct}
         storageMode={storageMode}
         isFavorite={currentTrack ? favoriteIds.includes(currentTrack.id) : false}
         onToggleFavorite={
@@ -1554,6 +1625,7 @@ export function MusicHubApp() {
         isPlaying={isPlaying}
         currentTime={currentTime}
         duration={duration}
+        bufferedPct={bufferedPct}
         shuffle={shuffle}
         repeatMode={repeatMode}
         spectralCutoffKhz={spectralCutoffKhz}

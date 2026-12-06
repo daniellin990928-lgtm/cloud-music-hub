@@ -25,6 +25,7 @@ interface LyricsModalProps {
   isPlaying: boolean;
   currentTime: number;
   duration: number;
+  bufferedPct?: number;
   shuffle: boolean;
   repeatMode: RepeatMode;
   spectralCutoffKhz?: number | null;
@@ -46,6 +47,7 @@ export function LyricsModal({
   isPlaying,
   currentTime,
   duration,
+  bufferedPct = 0,
   shuffle,
   repeatMode,
   spectralCutoffKhz,
@@ -238,7 +240,7 @@ export function LyricsModal({
                 onChange={(e) => onSeek(Number(e.target.value))}
                 className="island-scrubber"
                 style={{
-                  background: `linear-gradient(to right, #f59e0b ${progressPct}%, rgba(255,255,255,0.18) ${progressPct}%)`,
+                  background: `linear-gradient(to right, #f59e0b ${progressPct}%, rgba(255,255,255,0.34) ${progressPct}%, rgba(255,255,255,0.34) ${Math.max(progressPct, bufferedPct)}%, rgba(255,255,255,0.14) ${Math.max(progressPct, bufferedPct)}%)`,
                 }}
               />
               <div className="lyrics-time-row">

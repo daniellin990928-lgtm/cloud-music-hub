@@ -18,6 +18,7 @@ interface DynamicIslandProps {
   isPlaying: boolean;
   currentTime: number;
   duration: number;
+  bufferedPct?: number;
   storageMode: "r2" | "local" | "gdrive";
   isFavorite?: boolean;
   onToggleFavorite?: () => void;
@@ -33,6 +34,7 @@ export function DynamicIsland({
   isPlaying,
   currentTime,
   duration,
+  bufferedPct = 0,
   storageMode,
   isFavorite = false,
   onToggleFavorite,
@@ -202,7 +204,7 @@ export function DynamicIsland({
                 onChange={(e) => onSeek(Number(e.target.value))}
                 className="island-scrubber"
                 style={{
-                  background: `linear-gradient(to right, #f59e0b ${progressPct}%, rgba(255,255,255,0.16) ${progressPct}%)`,
+                  background: `linear-gradient(to right, #f59e0b ${progressPct}%, rgba(255,255,255,0.34) ${progressPct}%, rgba(255,255,255,0.34) ${Math.max(progressPct, bufferedPct)}%, rgba(255,255,255,0.14) ${Math.max(progressPct, bufferedPct)}%)`,
                 }}
                 aria-label="播放進度"
               />
