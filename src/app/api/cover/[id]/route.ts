@@ -1,5 +1,7 @@
 import { promises as fs } from "fs";
+import { parseBuffer } from "music-metadata";
 import { NextRequest, NextResponse } from "next/server";
+import { fetchGDriveMedia } from "@/lib/gdrive";
 import {
   createPresignedDownloadUrl,
   getLocalFilePath,
@@ -32,6 +34,33 @@ export async function GET(
 ) {
   try {
     const { id } = await context.params;
+
+    if (id.startsWith("gd_")) {
+      const fileId = id.slice(3);
+      const gdRes = await fetchGDriveMedia(fileId, "bytes=0-1048575");
+      if (gdRes.ok || gdRes.status === 206) {
+        const arr = new Uint8Array(await gdRes.arrayBuffer());
+        const meta = await parseBuffer(arr);
+        const pic = meta.common.picture?.[0];
+        if (pic) {
+          return new NextResponse(Buffer.from(pic.data), {
+            status: 200,
+            headers: {
+              "Content-Type": pic.format || "image/jpeg",
+              "Cache-Control": "public, max-age=604800",
+            },
+          });
+        }
+      }
+      return new NextResponse(FALLBACK_SVG, {
+        status: 200,
+        headers: {
+          "Content-Type": "image/svg+xml",
+          "Cache-Control": "public, max-age=86400",
+        },
+      });
+    }
+
     const catalog = await readCatalog();
     const track = catalog.tracks.find((t) => t.id === id);
 

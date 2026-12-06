@@ -11,6 +11,7 @@ import {
   Pause,
   Play,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
   Trash2,
@@ -28,7 +29,7 @@ type ActiveTab = "tracks" | "albums" | "artists" | "playlists";
 export function MusicHubApp() {
   const [tracks, setTracks] = useState<Track[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
-  const [storageMode, setStorageMode] = useState<"r2" | "local">("local");
+  const [storageMode, setStorageMode] = useState<"r2" | "local" | "gdrive">("local");
   const [adminProtected, setAdminProtected] = useState(false);
   const [adminPassword, setAdminPassword] = useState("");
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -61,14 +62,23 @@ export function MusicHubApp() {
   const currentTrack =
     currentIndex >= 0 && currentIndex < queue.length ? queue[currentIndex] : null;
 
-  useEffect(() => {
-    const savedPw = sessionStorage.getItem("cmh_admin_pw") || "";
-    if (savedPw) setAdminPassword(savedPw);
-
+  const fetchLibrary = useCallback(() => {
+    setLoading(true);
     fetch("/api/library")
       .then((res) => res.json())
       .then((data) => {
-        setTracks(data.tracks || []);
+        const incoming: Track[] = data.tracks || [];
+        // Merge cached GDrive metadata if available
+        let cache: Record<string, Partial<Track>> = {};
+        try {
+          cache = JSON.parse(localStorage.getItem("cmh_gd_meta_v1") || "{}");
+        } catch {
+          cache = {};
+        }
+        const merged = incoming.map((t) =>
+          cache[t.id] ? { ...t, ...cache[t.id] } : t
+        );
+        setTracks(merged);
         setPlaylists(data.playlists || []);
         setStorageMode(data.storageMode || "local");
         setAdminProtected(Boolean(data.adminProtected));
@@ -76,6 +86,12 @@ export function MusicHubApp() {
       .catch((err) => console.error("Failed to load library:", err))
       .finally(() => setLoading(false));
   }, []);
+
+  useEffect(() => {
+    const savedPw = sessionStorage.getItem("cmh_admin_pw") || "";
+    if (savedPw) setAdminPassword(savedPw);
+    fetchLibrary();
+  }, [fetchLibrary]);
 
   const playTrackFromList = useCallback(
     (track: Track, list: Track[]) => {
@@ -146,7 +162,7 @@ export function MusicHubApp() {
     setCurrentTime(time);
   }, []);
 
-  // Load new track source when currentTrack changes
+  // Load new track source when currentTrack changes & enrich GDrive metadata/lyrics
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio || !currentTrack) return;
@@ -154,6 +170,76 @@ export function MusicHubApp() {
     audio.load();
     if (isPlaying) {
       audio.play().catch(() => setIsPlaying(false));
+    }
+
+    if (currentTrack.id.startsWith("gd_")) {
+      const fileId = currentTrack.id.slice(3);
+
+      // Load paired .lrc from Google Drive if needed
+      if (currentTrack.lyrics?.startsWith("__GDRIVE_LRC__:")) {
+        const lrcId = currentTrack.lyrics.replace("__GDRIVE_LRC__:", "");
+        fetch(`/api/gdrive/lyrics/${lrcId}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((d) => {
+            if (d?.lyrics) {
+              setTracks((prev) =>
+                prev.map((t) =>
+                  t.id === currentTrack.id
+                    ? { ...t, lyrics: d.lyrics, hasSyncedLyrics: d.hasSyncedLyrics }
+                    : t
+                )
+              );
+              setQueue((prev) =>
+                prev.map((t) =>
+                  t.id === currentTrack.id
+                    ? { ...t, lyrics: d.lyrics, hasSyncedLyrics: d.hasSyncedLyrics }
+                    : t
+                )
+              );
+            }
+          })
+          .catch(() => {});
+      }
+
+      // Enrich embedded ID3/Vorbis metadata if not cached yet
+      let cache: Record<string, Partial<Track>> = {};
+      try {
+        cache = JSON.parse(localStorage.getItem("cmh_gd_meta_v1") || "{}");
+      } catch {
+        cache = {};
+      }
+      if (!cache[currentTrack.id]) {
+        fetch(`/api/gdrive/meta/${fileId}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .then((meta) => {
+            if (!meta) return;
+            const patch: Partial<Track> = {};
+            if (meta.title) patch.title = meta.title;
+            if (meta.artist) patch.artist = meta.artist;
+            if (meta.album) patch.album = meta.album;
+            if (meta.duration) patch.duration = meta.duration;
+            if (meta.sampleRate) patch.sampleRate = meta.sampleRate;
+            if (meta.bitrate) patch.bitrate = meta.bitrate;
+            if (typeof meta.lossless === "boolean") patch.lossless = meta.lossless;
+            if (meta.lyrics && !currentTrack.lyrics) {
+              patch.lyrics = meta.lyrics;
+              patch.hasSyncedLyrics = meta.hasSyncedLyrics;
+            }
+            cache[currentTrack.id] = patch;
+            try {
+              localStorage.setItem("cmh_gd_meta_v1", JSON.stringify(cache));
+            } catch {
+              // ignore storage quota
+            }
+            setTracks((prev) =>
+              prev.map((t) => (t.id === currentTrack.id ? { ...t, ...patch } : t))
+            );
+            setQueue((prev) =>
+              prev.map((t) => (t.id === currentTrack.id ? { ...t, ...patch } : t))
+            );
+          })
+          .catch(() => {});
+      }
     }
   }, [currentTrack?.id]);
 
@@ -472,15 +558,26 @@ export function MusicHubApp() {
         </nav>
 
         <div className="sidebar-footer">
-          <button
-            type="button"
-            className="primary-btn full-width"
-            onClick={() => setUploadOpen(true)}
-          >
-            <Upload size={16} />
-            <span>上傳音樂</span>
-          </button>
-          {adminProtected && (
+          {storageMode === "gdrive" ? (
+            <button
+              type="button"
+              className="primary-btn full-width"
+              onClick={fetchLibrary}
+            >
+              <RefreshCw size={16} />
+              <span>重新掃描雲端硬碟</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="primary-btn full-width"
+              onClick={() => setUploadOpen(true)}
+            >
+              <Upload size={16} />
+              <span>上傳音樂</span>
+            </button>
+          )}
+          {adminProtected && storageMode !== "gdrive" && (
             <button
               type="button"
               className="ghost-btn full-width"
@@ -507,14 +604,25 @@ export function MusicHubApp() {
           </div>
 
           <div className="mobile-actions">
-            <button
-              type="button"
-              className="primary-btn"
-              onClick={() => setUploadOpen(true)}
-            >
-              <Upload size={16} />
-              <span>上傳</span>
-            </button>
+            {storageMode === "gdrive" ? (
+              <button
+                type="button"
+                className="primary-btn"
+                onClick={fetchLibrary}
+              >
+                <RefreshCw size={16} />
+                <span>同步</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="primary-btn"
+                onClick={() => setUploadOpen(true)}
+              >
+                <Upload size={16} />
+                <span>上傳</span>
+              </button>
+            )}
           </div>
         </header>
 
@@ -811,15 +919,17 @@ export function MusicHubApp() {
                       )}
                     </div>
 
-                    <button
-                      type="button"
-                      className="row-icon-btn danger"
-                      onClick={() => handleDeleteTrack(track.id)}
-                      title="刪除歌曲"
-                      aria-label="刪除歌曲"
-                    >
-                      <Trash2 size={15} />
-                    </button>
+                    {storageMode !== "gdrive" && (
+                      <button
+                        type="button"
+                        className="row-icon-btn danger"
+                        onClick={() => handleDeleteTrack(track.id)}
+                        title="刪除歌曲"
+                        aria-label="刪除歌曲"
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -831,7 +941,7 @@ export function MusicHubApp() {
       {/* Modals */}
       <UploadModal
         open={uploadOpen}
-        storageMode={storageMode}
+        storageMode={storageMode === "r2" ? "r2" : "local"}
         adminPassword={adminPassword}
         onClose={() => setUploadOpen(false)}
         onUploaded={(nextTracks) => setTracks(nextTracks)}

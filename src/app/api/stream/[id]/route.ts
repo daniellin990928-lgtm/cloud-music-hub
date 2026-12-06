@@ -1,6 +1,7 @@
 import { createReadStream, promises as fs } from "fs";
 import { NextRequest, NextResponse } from "next/server";
 import { Readable } from "stream";
+import { fetchGDriveMedia } from "@/lib/gdrive";
 import {
   createPresignedDownloadUrl,
   getLocalFilePath,
@@ -34,6 +35,39 @@ export async function GET(
 ) {
   try {
     const { id } = await context.params;
+
+    if (id.startsWith("gd_")) {
+      const fileId = id.slice(3);
+      const range = req.headers.get("range");
+      const gdRes = await fetchGDriveMedia(fileId, range);
+
+      if (!gdRes.ok && gdRes.status !== 206) {
+        return NextResponse.json(
+          { error: `Google Drive 串流失敗 (${gdRes.status})` },
+          { status: gdRes.status }
+        );
+      }
+
+      const outHeaders = new Headers();
+      for (const h of [
+        "content-type",
+        "content-length",
+        "content-range",
+        "accept-ranges",
+      ]) {
+        const val = gdRes.headers.get(h);
+        if (val) outHeaders.set(h, val);
+      }
+      if (!outHeaders.has("accept-ranges")) {
+        outHeaders.set("accept-ranges", "bytes");
+      }
+
+      return new NextResponse(gdRes.body, {
+        status: gdRes.status,
+        headers: outHeaders,
+      });
+    }
+
     const catalog = await readCatalog();
     const track = catalog.tracks.find((t) => t.id === id);
 

@@ -1,0 +1,266 @@
+import crypto from "crypto";
+import { Track } from "./types";
+
+const AUDIO_EXTENSIONS = new Set([
+  "flac",
+  "m4a",
+  "mp3",
+  "wav",
+  "ogg",
+  "opus",
+  "aac",
+  "alac",
+  "aiff",
+]);
+
+interface GDriveFile {
+  id: string;
+  name: string;
+  mimeType: string;
+  size?: string;
+  parents?: string[];
+  createdTime?: string;
+}
+
+interface ServiceAccountKey {
+  client_email: string;
+  private_key: string;
+}
+
+let cachedToken: { token: string; expiresAt: number } | null = null;
+
+export function isGDriveConfigured(): boolean {
+  return Boolean(
+    process.env.GOOGLE_DRIVE_FOLDER_ID &&
+      (process.env.GOOGLE_DRIVE_API_KEY || process.env.GOOGLE_SERVICE_ACCOUNT_JSON)
+  );
+}
+
+function base64UrlEncode(input: Buffer | string): string {
+  return Buffer.from(input)
+    .toString("base64")
+    .replace(/=/g, "")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_");
+}
+
+async function getServiceAccountToken(): Promise<string> {
+  if (cachedToken && Date.now() < cachedToken.expiresAt - 60_000) {
+    return cachedToken.token;
+  }
+
+  const raw = process.env.GOOGLE_SERVICE_ACCOUNT_JSON!;
+  const sa = JSON.parse(raw) as ServiceAccountKey;
+  const now = Math.floor(Date.now() / 1000);
+
+  const header = base64UrlEncode(JSON.stringify({ alg: "RS256", typ: "JWT" }));
+  const claim = base64UrlEncode(
+    JSON.stringify({
+      iss: sa.client_email,
+      scope: "https://www.googleapis.com/auth/drive.readonly",
+      aud: "https://oauth2.googleapis.com/token",
+      exp: now + 3600,
+      iat: now,
+    })
+  );
+
+  const signer = crypto.createSign("RSA-SHA256");
+  signer.update(`${header}.${claim}`);
+  const signature = base64UrlEncode(signer.sign(sa.private_key));
+  const jwt = `${header}.${claim}.${signature}`;
+
+  const res = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      assertion: jwt,
+    }),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Google OAuth token error: ${res.status}`);
+  }
+
+  const data = (await res.json()) as { access_token: string; expires_in: number };
+  cachedToken = {
+    token: data.access_token,
+    expiresAt: Date.now() + data.expires_in * 1000,
+  };
+  return cachedToken.token;
+}
+
+export async function gdriveFetch(
+  url: string,
+  init?: RequestInit
+): Promise<Response> {
+  const apiKey = process.env.GOOGLE_DRIVE_API_KEY?.trim();
+  const hasSA = Boolean(process.env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim());
+
+  const headers = new Headers(init?.headers);
+  let targetUrl = url;
+
+  if (hasSA) {
+    const token = await getServiceAccountToken();
+    headers.set("Authorization", `Bearer ${token}`);
+  } else if (apiKey) {
+    const sep = targetUrl.includes("?") ? "&" : "?";
+    targetUrl = `${targetUrl}${sep}key=${encodeURIComponent(apiKey)}`;
+  }
+
+  return fetch(targetUrl, {
+    ...init,
+    headers,
+  });
+}
+
+async function listFolderChildren(folderId: string): Promise<GDriveFile[]> {
+  const all: GDriveFile[] = [];
+  let pageToken: string | undefined;
+
+  do {
+    const q = `'${folderId}' in parents and trashed = false`;
+    const params = new URLSearchParams({
+      q,
+      fields: "nextPageToken,files(id,name,mimeType,size,parents,createdTime)",
+      pageSize: "1000",
+      supportsAllDrives: "true",
+      includeItemsFromAllDrives: "true",
+    });
+    if (pageToken) params.set("pageToken", pageToken);
+
+    const res = await gdriveFetch(
+      `https://www.googleapis.com/drive/v3/files?${params.toString()}`
+    );
+    if (!res.ok) {
+      const text = await res.text();
+      throw new Error(`Google Drive list failed (${res.status}): ${text}`);
+    }
+    const data = (await res.json()) as {
+      files?: GDriveFile[];
+      nextPageToken?: string;
+    };
+    if (data.files) all.push(...data.files);
+    pageToken = data.nextPageToken;
+  } while (pageToken);
+
+  return all;
+}
+
+function getExt(name: string): string {
+  return name.split(".").pop()?.toLowerCase() || "";
+}
+
+function getBaseName(name: string): string {
+  return name.replace(/\.[^/.]+$/, "").toLowerCase().trim();
+}
+
+function cleanTitle(name: string): string {
+  return name
+    .replace(/\.[^/.]+$/, "")
+    .replace(/^\d{1,3}[\s._-]+/, "")
+    .trim();
+}
+
+export async function listGDriveTracks(): Promise<Track[]> {
+  const rootId = process.env.GOOGLE_DRIVE_FOLDER_ID!.trim();
+  const tracks: Track[] = [];
+
+  // BFS through folders (max depth 3 to keep scanning fast)
+  const queue: Array<{ folderId: string; pathParts: string[] }> = [
+    { folderId: rootId, pathParts: [] },
+  ];
+
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    const children = await listFolderChildren(current.folderId);
+
+    const lrcMap = new Map<string, GDriveFile>();
+    let folderCoverFile: GDriveFile | undefined;
+    const audioFiles: GDriveFile[] = [];
+
+    for (const file of children) {
+      if (file.mimeType === "application/vnd.google-apps.folder") {
+        if (current.pathParts.length < 3) {
+          queue.push({
+            folderId: file.id,
+            pathParts: [...current.pathParts, file.name],
+          });
+        }
+        continue;
+      }
+
+      const ext = getExt(file.name);
+      const base = getBaseName(file.name);
+
+      if (ext === "lrc") {
+        lrcMap.set(base, file);
+      } else if (
+        ["jpg", "jpeg", "png", "webp"].includes(ext) &&
+        ["cover", "folder", "front", "album"].includes(base)
+      ) {
+        folderCoverFile = file;
+      } else if (AUDIO_EXTENSIONS.has(ext) || file.mimeType.startsWith("audio/")) {
+        audioFiles.push(file);
+      }
+    }
+
+    // Derive fallback artist/album from folder hierarchy:
+    // depth 1: [Album] or [Artist]
+    // depth 2+: [Artist, Album]
+    const fallbackArtist =
+      current.pathParts.length >= 2
+        ? current.pathParts[0]
+        : current.pathParts.length === 1
+        ? current.pathParts[0]
+        : "Google Drive";
+    const fallbackAlbum =
+      current.pathParts.length >= 2
+        ? current.pathParts[current.pathParts.length - 1]
+        : current.pathParts.length === 1
+        ? current.pathParts[0]
+        : "雲端音樂庫";
+
+    for (const audio of audioFiles) {
+      const ext = getExt(audio.name).toUpperCase() || "AUDIO";
+      const base = getBaseName(audio.name);
+      const pairedLrc = lrcMap.get(base);
+
+      tracks.push({
+        id: `gd_${audio.id}`,
+        title: cleanTitle(audio.name) || audio.name,
+        artist: fallbackArtist,
+        album: fallbackAlbum,
+        duration: 0,
+        format: ext,
+        fileSize: audio.size ? parseInt(audio.size, 10) : 0,
+        lossless: ext === "FLAC" || ext === "WAV" || ext === "ALAC" || ext === "AIFF",
+        audioKey: `gdrive://${audio.id}`,
+        coverKey: folderCoverFile
+          ? `gdrive://${folderCoverFile.id}`
+          : `gdrive-embedded://${audio.id}`,
+        lyrics: pairedLrc ? `__GDRIVE_LRC__:${pairedLrc.id}` : undefined,
+        hasSyncedLyrics: Boolean(pairedLrc),
+        createdAt: audio.createdTime || new Date().toISOString(),
+      });
+    }
+  }
+
+  return tracks;
+}
+
+export async function fetchGDriveMedia(
+  fileId: string,
+  range?: string | null
+): Promise<Response> {
+  const headers: Record<string, string> = {};
+  if (range) {
+    headers["Range"] = range;
+  }
+  return gdriveFetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+      fileId
+    )}?alt=media&supportsAllDrives=true`,
+    { headers }
+  );
+}

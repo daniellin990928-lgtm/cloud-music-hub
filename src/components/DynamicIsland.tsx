@@ -17,7 +17,7 @@ interface DynamicIslandProps {
   isPlaying: boolean;
   currentTime: number;
   duration: number;
-  storageMode: "r2" | "local";
+  storageMode: "r2" | "local" | "gdrive";
   onTogglePlay: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -55,7 +55,11 @@ export function DynamicIsland({
           <span className="island-dot" />
           <span className="island-idle-text">Cloud Music Hub</span>
           <span className="island-mode-badge">
-            {storageMode === "r2" ? "R2 雲端" : "本機模式"}
+            {storageMode === "gdrive"
+              ? "Google Drive"
+              : storageMode === "r2"
+              ? "R2 雲端"
+              : "本機模式"}
           </span>
         </div>
       </div>
