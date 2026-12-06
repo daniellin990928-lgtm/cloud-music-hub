@@ -26,6 +26,7 @@ interface LyricsModalProps {
   duration: number;
   shuffle: boolean;
   repeatMode: RepeatMode;
+  spectralCutoffKhz?: number | null;
   onClose: () => void;
   onTogglePlay: () => void;
   onPrev: () => void;
@@ -44,6 +45,7 @@ export function LyricsModal({
   duration,
   shuffle,
   repeatMode,
+  spectralCutoffKhz,
   onClose,
   onTogglePlay,
   onPrev,
@@ -57,6 +59,7 @@ export function LyricsModal({
   const [draftLyrics, setDraftLyrics] = useState("");
   const [saving, setSaving] = useState(false);
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
+  const touchStartYRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (track) {
@@ -64,6 +67,16 @@ export function LyricsModal({
       setEditing(false);
     }
   }, [track?.id]);
+
+  // Allow Escape key to close the fullscreen player
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
 
   const parsed = useMemo(() => parseLyrics(track?.lyrics), [track?.lyrics]);
   const activeIndex = useMemo(() => {
@@ -83,6 +96,10 @@ export function LyricsModal({
   if (!open || !track) return null;
 
   const effectiveDuration = duration || track.duration || 0;
+  const realBitrateKbps =
+    track.fileSize > 0 && effectiveDuration > 0
+      ? Math.round((track.fileSize * 8) / effectiveDuration / 1000)
+      : track.bitrate;
   const progressPct =
     effectiveDuration > 0 ? Math.min(100, (currentTime / effectiveDuration) * 100) : 0;
 
@@ -104,7 +121,23 @@ export function LyricsModal({
   };
 
   return (
-    <div className="lyrics-overlay" role="dialog" aria-modal="true" aria-label="歌詞與播放器">
+    <div
+      className="lyrics-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label="歌詞與播放器"
+      onTouchStart={(e) => {
+        touchStartYRef.current = e.touches[0]?.clientY ?? null;
+      }}
+      onTouchEnd={(e) => {
+        if (touchStartYRef.current === null) return;
+        const endY = e.changedTouches[0]?.clientY ?? touchStartYRef.current;
+        if (endY - touchStartYRef.current > 110) {
+          onClose();
+        }
+        touchStartYRef.current = null;
+      }}
+    >
       <div
         className="lyrics-backdrop"
         style={{ backgroundImage: `url(/api/cover/${track.id})` }}
@@ -154,15 +187,27 @@ export function LyricsModal({
               <p>
                 {track.artist} — {track.album}
               </p>
-              <div className="lyrics-badges">
+              <div className="lyrics-badges" style={{ flexWrap: "wrap" }}>
                 <span className="tech-badge">{track.format}</span>
                 {track.sampleRate && (
                   <span className="tech-badge">
                     {(track.sampleRate / 1000).toFixed(1)} kHz
                   </span>
                 )}
-                {track.bitrate && (
-                  <span className="tech-badge">{track.bitrate} kbps</span>
+                {realBitrateKbps && (
+                  <span className="tech-badge">實測 {realBitrateKbps} kbps</span>
+                )}
+                {typeof spectralCutoffKhz === "number" && spectralCutoffKhz > 0 && (
+                  <span
+                    className="tech-badge"
+                    style={{
+                      color: spectralCutoffKhz >= 19 ? "#34d399" : "#f59e0b",
+                    }}
+                    title="透過即時 FFT 頻譜分析偵測真實最高有效頻率"
+                  >
+                    頻寬 {spectralCutoffKhz.toFixed(1)} kHz
+                    {track.lossless && spectralCutoffKhz < 17 ? " (疑似轉檔)" : ""}
+                  </span>
                 )}
               </div>
             </div>

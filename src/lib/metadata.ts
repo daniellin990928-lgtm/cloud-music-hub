@@ -72,7 +72,11 @@ export async function extractAudioMetadata(
 
     if (fmt.duration) duration = Math.round(fmt.duration);
     if (fmt.sampleRate) sampleRate = fmt.sampleRate;
-    if (fmt.bitrate) bitrate = Math.round(fmt.bitrate / 1000);
+    if (duration > 0 && file.size > 0) {
+      bitrate = Math.round((file.size * 8) / duration / 1000);
+    } else if (fmt.bitrate) {
+      bitrate = Math.round(fmt.bitrate / 1000);
+    }
     if (typeof fmt.lossless === "boolean") lossless = fmt.lossless;
     format = detectFormat(file, fmt.container);
 

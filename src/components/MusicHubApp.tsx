@@ -69,6 +69,10 @@ export function MusicHubApp() {
 
   // Player state
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
+  const [spectralCutoffKhz, setSpectralCutoffKhz] = useState<number | null>(null);
   const [queue, setQueue] = useState<Track[]>([]);
   const [currentIndex, setCurrentIndex] = useState<number>(-1);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -319,6 +323,12 @@ export function MusicHubApp() {
     navigator.mediaSession.setActionHandler("pause", () => {
       audioRef.current?.pause();
     });
+    navigator.mediaSession.setActionHandler("stop", () => {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        setIsPlaying(false);
+      }
+    });
     navigator.mediaSession.setActionHandler("previoustrack", handlePrev);
     navigator.mediaSession.setActionHandler("nexttrack", handleNext);
     navigator.mediaSession.setActionHandler("seekto", (details) => {
@@ -339,6 +349,87 @@ export function MusicHubApp() {
       }
     });
   }, [currentTrack, handleNext, handlePrev, handleSeek, duration]);
+
+  // Sync MediaSession playbackState & pause cleanly on audio device changes (e.g. mic/headset switch)
+  useEffect(() => {
+    if (typeof navigator !== "undefined" && "mediaSession" in navigator) {
+      navigator.mediaSession.playbackState = currentTrack
+        ? isPlaying
+          ? "playing"
+          : "paused"
+        : "none";
+    }
+  }, [isPlaying, currentTrack]);
+
+  useEffect(() => {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.addEventListener) {
+      return;
+    }
+    const onDeviceChange = () => {
+      if (audioRef.current && !audioRef.current.paused) {
+        audioRef.current.pause();
+      }
+    };
+    navigator.mediaDevices.addEventListener("devicechange", onDeviceChange);
+    return () => {
+      navigator.mediaDevices.removeEventListener("devicechange", onDeviceChange);
+    };
+  }, []);
+
+  // Real-time FFT spectral bandwidth detector (measures true decoded high-frequency cutoff)
+  useEffect(() => {
+    setSpectralCutoffKhz(null);
+  }, [currentTrack?.id]);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || !isPlaying) return;
+
+    try {
+      if (!audioCtxRef.current) {
+        const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (!Ctx) return;
+        const ctx = new Ctx();
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 2048;
+        const source = ctx.createMediaElementSource(audio);
+        source.connect(analyser);
+        analyser.connect(ctx.destination);
+        audioCtxRef.current = ctx;
+        analyserRef.current = analyser;
+        sourceNodeRef.current = source;
+      }
+      if (audioCtxRef.current.state === "suspended") {
+        audioCtxRef.current.resume().catch(() => {});
+      }
+    } catch {
+      return;
+    }
+
+    const analyser = analyserRef.current;
+    const ctx = audioCtxRef.current;
+    if (!analyser || !ctx) return;
+
+    const bins = new Uint8Array(analyser.frequencyBinCount);
+    const nyquist = ctx.sampleRate / 2;
+
+    const timer = setInterval(() => {
+      analyser.getByteFrequencyData(bins);
+      let highestBin = 0;
+      for (let i = bins.length - 1; i >= 0; i--) {
+        if (bins[i] > 18) {
+          highestBin = i;
+          break;
+        }
+      }
+      if (highestBin > 0) {
+        const freqKhz = ((highestBin / bins.length) * nyquist) / 1000;
+        setSpectralCutoffKhz((prev) => (prev === null || freqKhz > prev ? freqKhz : prev));
+      }
+    }, 1500);
+
+    return () => clearInterval(timer);
+  }, [isPlaying, currentTrack?.id]);
 
   // Update Media Session position state for Dynamic Island progress bar
   useEffect(() => {
@@ -1322,6 +1413,7 @@ export function MusicHubApp() {
         duration={duration}
         shuffle={shuffle}
         repeatMode={repeatMode}
+        spectralCutoffKhz={spectralCutoffKhz}
         onClose={() => setLyricsOpen(false)}
         onTogglePlay={handleTogglePlay}
         onPrev={handlePrev}
