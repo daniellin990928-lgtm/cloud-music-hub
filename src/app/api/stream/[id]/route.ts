@@ -62,6 +62,11 @@ export async function GET(
         const val = gdRes.headers.get(h);
         if (val) outHeaders.set(h, val);
       }
+      const fmt = req.nextUrl.searchParams.get("fmt");
+      const currentCt = outHeaders.get("content-type") || "";
+      if (fmt && (!currentCt || currentCt.includes("octet-stream"))) {
+        outHeaders.set("content-type", getAudioMimeType(fmt));
+      }
       if (!outHeaders.has("accept-ranges")) {
         outHeaders.set("accept-ranges", "bytes");
       }

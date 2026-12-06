@@ -73,9 +73,7 @@ export function MusicHubApp() {
 
   // Player state
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const analyserRef = useRef<AnalyserNode | null>(null);
-  const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
+  const loadedTrackIdRef = useRef<string | null>(null);
   const [spectralCutoffKhz, setSpectralCutoffKhz] = useState<number | null>(null);
   const [queue, setQueue] = useState<Track[]>([]);
   const [currentIndex, setCurrentIndex] = useState<number>(-1);
@@ -87,6 +85,30 @@ export function MusicHubApp() {
 
   const currentTrack =
     currentIndex >= 0 && currentIndex < queue.length ? queue[currentIndex] : null;
+
+  const startAudioForTrack = useCallback((track: Track) => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    setLibraryError(null);
+    const streamUrl = `/api/stream/${track.id}?fmt=${encodeURIComponent(track.format || "")}`;
+    if (loadedTrackIdRef.current !== track.id || !audio.src) {
+      loadedTrackIdRef.current = track.id;
+      audio.src = streamUrl;
+      audio.load();
+    }
+    const p = audio.play();
+    if (p && typeof p.catch === "function") {
+      p.catch((err) => {
+        console.warn("Playback failed:", err);
+        setIsPlaying(false);
+        if (err?.name === "NotSupportedError") {
+          setLibraryError(`瀏覽器不支援直接播放此格式 (${track.format})，建議使用 FLAC / MP3 / AAC M4A`);
+        } else if (err?.name !== "AbortError") {
+          setLibraryError("播放失敗，請再點一次播放鍵或檢查網路連線");
+        }
+      });
+    }
+  }, []);
 
   const fetchLibrary = useCallback(() => {
     setLoading(true);
@@ -160,8 +182,10 @@ export function MusicHubApp() {
       setQueue(list);
       setCurrentIndex(idx >= 0 ? idx : 0);
       setIsPlaying(true);
+      // Synchronously start playback inside the user gesture for iOS Safari / mobile compatibility
+      startAudioForTrack(track);
     },
-    []
+    [startAudioForTrack]
   );
 
   const handleNext = useCallback(() => {
@@ -210,11 +234,19 @@ export function MusicHubApp() {
     const audio = audioRef.current;
     if (!audio || !currentTrack) return;
     if (audio.paused) {
-      audio.play().catch(() => {});
+      if (audio.error || loadedTrackIdRef.current !== currentTrack.id || !audio.src) {
+        startAudioForTrack(currentTrack);
+      } else {
+        setLibraryError(null);
+        audio.play().catch((err) => {
+          console.warn("Resume failed:", err);
+          startAudioForTrack(currentTrack);
+        });
+      }
     } else {
       audio.pause();
     }
-  }, [currentTrack]);
+  }, [currentTrack, startAudioForTrack]);
 
   const handleSeek = useCallback((time: number) => {
     const audio = audioRef.current;
@@ -223,14 +255,17 @@ export function MusicHubApp() {
     setCurrentTime(time);
   }, []);
 
-  // Load new track source when currentTrack changes & enrich GDrive metadata/lyrics
+  // Load new track source when currentTrack changes via Next/Prev & enrich GDrive metadata/lyrics
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio || !currentTrack) return;
-    audio.src = `/api/stream/${currentTrack.id}`;
-    audio.load();
-    if (isPlaying) {
-      audio.play().catch(() => setIsPlaying(false));
+    if (loadedTrackIdRef.current !== currentTrack.id) {
+      loadedTrackIdRef.current = currentTrack.id;
+      audio.src = `/api/stream/${currentTrack.id}?fmt=${encodeURIComponent(currentTrack.format || "")}`;
+      audio.load();
+      if (isPlaying) {
+        audio.play().catch(() => setIsPlaying(false));
+      }
     }
 
     if (currentTrack.id.startsWith("gd_")) {
@@ -382,60 +417,10 @@ export function MusicHubApp() {
     };
   }, []);
 
-  // Real-time FFT spectral bandwidth detector (measures true decoded high-frequency cutoff)
+  // Clear spectral state on track change (native audio playback stays un-hijacked for iOS/mobile reliability)
   useEffect(() => {
     setSpectralCutoffKhz(null);
   }, [currentTrack?.id]);
-
-  useEffect(() => {
-    const audio = audioRef.current;
-    if (!audio || !isPlaying) return;
-
-    try {
-      if (!audioCtxRef.current) {
-        const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        if (!Ctx) return;
-        const ctx = new Ctx();
-        const analyser = ctx.createAnalyser();
-        analyser.fftSize = 2048;
-        const source = ctx.createMediaElementSource(audio);
-        source.connect(analyser);
-        analyser.connect(ctx.destination);
-        audioCtxRef.current = ctx;
-        analyserRef.current = analyser;
-        sourceNodeRef.current = source;
-      }
-      if (audioCtxRef.current.state === "suspended") {
-        audioCtxRef.current.resume().catch(() => {});
-      }
-    } catch {
-      return;
-    }
-
-    const analyser = analyserRef.current;
-    const ctx = audioCtxRef.current;
-    if (!analyser || !ctx) return;
-
-    const bins = new Uint8Array(analyser.frequencyBinCount);
-    const nyquist = ctx.sampleRate / 2;
-
-    const timer = setInterval(() => {
-      analyser.getByteFrequencyData(bins);
-      let highestBin = 0;
-      for (let i = bins.length - 1; i >= 0; i--) {
-        if (bins[i] > 18) {
-          highestBin = i;
-          break;
-        }
-      }
-      if (highestBin > 0) {
-        const freqKhz = ((highestBin / bins.length) * nyquist) / 1000;
-        setSpectralCutoffKhz((prev) => (prev === null || freqKhz > prev ? freqKhz : prev));
-      }
-    }, 1500);
-
-    return () => clearInterval(timer);
-  }, [isPlaying, currentTrack?.id]);
 
   // Update Media Session position state for Dynamic Island progress bar
   useEffect(() => {
@@ -858,6 +843,12 @@ export function MusicHubApp() {
         onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
         onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
         onEnded={handleNext}
+        onError={() => {
+          setIsPlaying(false);
+          if (currentTrack) {
+            setLibraryError(`無法載入或播放「${currentTrack.title}」，請確認格式或網路連線`);
+          }
+        }}
       />
 
       {/* Top Dynamic Island */}
