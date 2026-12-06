@@ -40,6 +40,11 @@ export function MusicHubApp() {
   const [authEnabled, setAuthEnabled] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [passkeyCount, setPasskeyCount] = useState(0);
+  const [passkeyModalOpen, setPasskeyModalOpen] = useState(false);
+  const [passkeyList, setPasskeyList] = useState<
+    Array<{ id: string; deviceName: string; createdAt: string }>
+  >([]);
+  const [passkeyDeviceName, setPasskeyDeviceName] = useState("");
   const [passkeyMsg, setPasskeyMsg] = useState<string | null>(null);
   const [adminProtected, setAdminProtected] = useState(false);
   const [adminPassword, setAdminPassword] = useState("");
@@ -481,7 +486,7 @@ export function MusicHubApp() {
   };
 
   const handleDeleteTrack = async (trackId: string) => {
-    if (!confirm("確定要從雲端刪除這首歌嗎？")) return;
+    if (!confirm("確定要從雲端移除這首歌嗎？（Google Drive 將移至垃圾桶）")) return;
     const res = await fetch(`/api/tracks/${trackId}`, {
       method: "DELETE",
       headers: adminPassword ? { "x-admin-password": adminPassword } : {},
@@ -490,12 +495,18 @@ export function MusicHubApp() {
       setAuthModalOpen(true);
       return;
     }
-    if (res.ok) {
-      const data = await res.json();
-      setTracks(data.tracks);
-      setPlaylists(data.playlists);
-      setQueue((prev) => prev.filter((t) => t.id !== trackId));
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      alert(data.error || "刪除失敗");
+      return;
     }
+    if (Array.isArray(data.tracks)) {
+      setTracks(data.tracks);
+      setPlaylists(data.playlists || []);
+    } else {
+      setTracks((prev) => prev.filter((t) => t.id !== trackId));
+    }
+    setQueue((prev) => prev.filter((t) => t.id !== trackId));
   };
 
   const handleCreatePlaylist = async (e: React.FormEvent) => {
@@ -548,6 +559,25 @@ export function MusicHubApp() {
     [tracks]
   );
 
+  const loadPasskeyList = async () => {
+    try {
+      const res = await fetch("/api/auth/passkey");
+      if (res.ok) {
+        const data = await res.json();
+        setPasskeyList(data.passkeys || []);
+        setPasskeyCount((data.passkeys || []).length);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const openPasskeyManager = () => {
+    setPasskeyMsg(null);
+    setPasskeyModalOpen(true);
+    loadPasskeyList();
+  };
+
   const handleRegisterPasskey = async () => {
     setPasskeyMsg(null);
     try {
@@ -564,7 +594,10 @@ export function MusicHubApp() {
       const verifyRes = await fetch("/api/auth/passkey/register-verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ response: regResp }),
+        body: JSON.stringify({
+          response: regResp,
+          deviceName: passkeyDeviceName.trim() || "我的裝置",
+        }),
       });
       if (!verifyRes.ok) {
         const err = await verifyRes.json().catch(() => ({}));
@@ -572,11 +605,33 @@ export function MusicHubApp() {
       }
       const data = await verifyRes.json();
       setPasskeyCount(data.passkeyCount || 1);
+      setPasskeyDeviceName("");
       setPasskeyMsg("已成功新增密碼金鑰！");
-      setTimeout(() => setPasskeyMsg(null), 4000);
+      await loadPasskeyList();
     } catch (err) {
       setPasskeyMsg(err instanceof Error ? err.message : "設定失敗");
-      setTimeout(() => setPasskeyMsg(null), 4000);
+    }
+  };
+
+  const handleDeletePasskey = async (id: string) => {
+    if (!confirm("確定要移除這組密碼金鑰嗎？")) return;
+    setPasskeyMsg(null);
+    try {
+      const res = await fetch("/api/auth/passkey", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || "刪除失敗");
+      }
+      const data = await res.json();
+      setPasskeyList(data.passkeys || []);
+      setPasskeyCount((data.passkeys || []).length);
+      setPasskeyMsg("已刪除密碼金鑰");
+    } catch (err) {
+      setPasskeyMsg(err instanceof Error ? err.message : "刪除失敗");
     }
   };
 
@@ -728,16 +783,11 @@ export function MusicHubApp() {
           <button
             type="button"
             className="ghost-btn full-width"
-            onClick={handleRegisterPasskey}
+            onClick={openPasskeyManager}
           >
             <Fingerprint size={15} />
-            <span>設定密碼金鑰 ({passkeyCount})</span>
+            <span>管理密碼金鑰 ({passkeyCount})</span>
           </button>
-          {passkeyMsg && (
-            <div style={{ fontSize: "0.75rem", color: "#f59e0b", textAlign: "center" }}>
-              {passkeyMsg}
-            </div>
-          )}
           {authEnabled && (
             <button
               type="button"
@@ -778,9 +828,9 @@ export function MusicHubApp() {
             <button
               type="button"
               className="secondary-btn"
-              onClick={handleRegisterPasskey}
-              aria-label="設定密碼金鑰"
-              title="設定密碼金鑰"
+              onClick={openPasskeyManager}
+              aria-label="管理密碼金鑰"
+              title="管理密碼金鑰"
             >
               <Fingerprint size={16} />
             </button>
@@ -1235,17 +1285,15 @@ export function MusicHubApp() {
                       )}
                     </div>
 
-                    {storageMode !== "gdrive" && (
-                      <button
-                        type="button"
-                        className="row-icon-btn danger"
-                        onClick={() => handleDeleteTrack(track.id)}
-                        title="刪除歌曲"
-                        aria-label="刪除歌曲"
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      className="row-icon-btn danger"
+                      onClick={() => handleDeleteTrack(track.id)}
+                      title="刪除歌曲"
+                      aria-label="刪除歌曲"
+                    >
+                      <Trash2 size={15} />
+                    </button>
                   </div>
                 </div>
               );
@@ -1321,6 +1369,92 @@ export function MusicHubApp() {
               >
                 確認
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {passkeyModalOpen && (
+        <div className="modal-overlay" role="dialog" aria-modal="true" aria-label="密碼金鑰管理">
+          <div className="modal-card auth-modal" style={{ maxWidth: 480 }}>
+            <div className="modal-header">
+              <div>
+                <h2>密碼金鑰（Passkey）管理</h2>
+                <p className="modal-subtitle">
+                  僅儲存公鑰憑證於雲端；私鑰永遠保留在你的裝置安全晶片內。
+                </p>
+              </div>
+              <button
+                type="button"
+                className="icon-close-btn"
+                onClick={() => setPasskeyModalOpen(false)}
+                aria-label="關閉"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div style={{ display: "flex", gap: 8 }}>
+              <input
+                type="text"
+                value={passkeyDeviceName}
+                onChange={(e) => setPasskeyDeviceName(e.target.value)}
+                placeholder="裝置名稱（例如：iPhone 16 / MacBook）"
+                className="auth-input"
+              />
+              <button
+                type="button"
+                className="primary-btn"
+                style={{ whiteSpace: "nowrap" }}
+                onClick={handleRegisterPasskey}
+              >
+                <Fingerprint size={16} />
+                <span>新增金鑰</span>
+              </button>
+            </div>
+
+            {passkeyMsg && (
+              <div style={{ fontSize: "0.84rem", color: "#f59e0b" }}>{passkeyMsg}</div>
+            )}
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: 240, overflowY: "auto" }}>
+              {passkeyList.length === 0 ? (
+                <div style={{ fontSize: "0.84rem", color: "var(--text-muted)", padding: "12px 0", textAlign: "center" }}>
+                  尚未綁定任何密碼金鑰
+                </div>
+              ) : (
+                passkeyList.map((pk) => (
+                  <div
+                    key={pk.id}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      padding: "10px 12px",
+                      borderRadius: 10,
+                      background: "var(--surface-elevated)",
+                      border: "1px solid var(--border)",
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontSize: "0.88rem", fontWeight: 600 }}>
+                        {pk.deviceName || "我的裝置"}
+                      </div>
+                      <div style={{ fontSize: "0.74rem", color: "var(--text-muted)" }}>
+                        建立於 {new Date(pk.createdAt).toLocaleString("zh-TW")}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="row-icon-btn danger"
+                      onClick={() => handleDeletePasskey(pk.id)}
+                      title="刪除此密碼金鑰"
+                      aria-label="刪除此密碼金鑰"
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  </div>
+                ))
+              )}
             </div>
           </div>
         </div>

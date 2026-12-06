@@ -52,8 +52,10 @@ export function DynamicIsland({
     return (
       <div className="island-wrapper">
         <div className="island-pill island-idle">
-          <span className="island-dot" />
-          <span className="island-idle-text">Cloud Music Hub</span>
+          <div className="island-idle-row">
+            <span className="island-dot" />
+            <span className="island-idle-text">Cloud Music Hub</span>
+          </div>
           <span className="island-mode-badge">
             {storageMode === "gdrive"
               ? "Google Drive"

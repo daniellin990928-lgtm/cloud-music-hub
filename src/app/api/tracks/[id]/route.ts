@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyAdminRequest } from "@/lib/auth";
+import { trashGDriveFile } from "@/lib/gdrive";
 import { parseLyrics } from "@/lib/lyrics";
 import { deleteStorageObject, readCatalog, writeCatalog } from "@/lib/storage";
 
@@ -54,10 +55,8 @@ export async function DELETE(
   try {
     const { id } = await context.params;
     if (id.startsWith("gd_")) {
-      return NextResponse.json(
-        { error: "安全保護模式：不允許透過網站刪除 Google Drive 檔案" },
-        { status: 403 }
-      );
+      await trashGDriveFile(id.slice(3));
+      return NextResponse.json({ ok: true });
     }
 
     const catalog = await readCatalog();

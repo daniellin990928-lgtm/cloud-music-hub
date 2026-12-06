@@ -368,6 +368,58 @@ export async function ensureGDriveFolderPath(
   return currentParentId;
 }
 
+/**
+ * Strictly verifies that fileId is a descendant of GOOGLE_DRIVE_FOLDER_ID.
+ * Never allows accessing or modifying files outside the configured folder.
+ */
+export async function isFileInsideRootFolder(fileId: string): Promise<boolean> {
+  const rootId = process.env.GOOGLE_DRIVE_FOLDER_ID?.trim();
+  if (!rootId || !fileId) return false;
+  if (fileId === rootId) return false;
+
+  let currentId = fileId;
+  for (let depth = 0; depth < 6; depth++) {
+    const res = await gdriveFetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+        currentId
+      )}?fields=id,parents&supportsAllDrives=true`
+    );
+    if (!res.ok) return false;
+    const data = (await res.json()) as { id: string; parents?: string[] };
+    const parents = data.parents || [];
+    if (parents.includes(rootId)) {
+      return true;
+    }
+    if (parents.length === 0) {
+      return false;
+    }
+    currentId = parents[0];
+  }
+  return false;
+}
+
+export async function trashGDriveFile(fileId: string): Promise<void> {
+  const allowed = await isFileInsideRootFolder(fileId);
+  if (!allowed) {
+    throw new Error("安全拒絕：該檔案不屬於指定的音樂資料夾，禁止存取或刪除");
+  }
+
+  const res = await gdriveFetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+      fileId
+    )}?supportsAllDrives=true`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json; charset=UTF-8" },
+      body: JSON.stringify({ trashed: true }),
+    }
+  );
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`刪除失敗 (${res.status}): ${text}`);
+  }
+}
+
 export async function fetchGDriveMedia(
   fileId: string,
   range?: string | null
