@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isAdminProtected, verifyAdminRequest } from "@/lib/auth";
-import { isGDriveConfigured, listGDriveTracks } from "@/lib/gdrive";
+import { canGDriveUpload, isGDriveConfigured, listGDriveTracks } from "@/lib/gdrive";
 import { isR2Configured, readCatalog, writeCatalog } from "@/lib/storage";
 import { Playlist } from "@/lib/types";
 
@@ -13,6 +13,7 @@ export async function GET() {
         playlists: [],
         updatedAt: new Date().toISOString(),
         storageMode: "gdrive",
+        gdriveCanUpload: canGDriveUpload(),
         adminProtected: isAdminProtected(),
       });
     }

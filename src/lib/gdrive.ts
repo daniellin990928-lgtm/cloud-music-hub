@@ -32,7 +32,21 @@ let cachedToken: { token: string; expiresAt: number } | null = null;
 export function isGDriveConfigured(): boolean {
   return Boolean(
     process.env.GOOGLE_DRIVE_FOLDER_ID &&
-      (process.env.GOOGLE_DRIVE_API_KEY || process.env.GOOGLE_SERVICE_ACCOUNT_JSON)
+      (process.env.GOOGLE_DRIVE_API_KEY ||
+        process.env.GOOGLE_SERVICE_ACCOUNT_JSON ||
+        (process.env.GOOGLE_CLIENT_ID &&
+          process.env.GOOGLE_CLIENT_SECRET &&
+          process.env.GOOGLE_REFRESH_TOKEN))
+  );
+}
+
+export function canGDriveUpload(): boolean {
+  return Boolean(
+    process.env.GOOGLE_DRIVE_FOLDER_ID &&
+      ((process.env.GOOGLE_CLIENT_ID &&
+        process.env.GOOGLE_CLIENT_SECRET &&
+        process.env.GOOGLE_REFRESH_TOKEN) ||
+        process.env.GOOGLE_SERVICE_ACCOUNT_JSON)
   );
 }
 
@@ -42,6 +56,35 @@ function base64UrlEncode(input: Buffer | string): string {
     .replace(/=/g, "")
     .replace(/\+/g, "-")
     .replace(/\//g, "_");
+}
+
+async function getOAuthRefreshAccessToken(): Promise<string> {
+  if (cachedToken && Date.now() < cachedToken.expiresAt - 60_000) {
+    return cachedToken.token;
+  }
+
+  const res = await fetch("https://oauth2.googleapis.com/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: process.env.GOOGLE_CLIENT_ID!.trim(),
+      client_secret: process.env.GOOGLE_CLIENT_SECRET!.trim(),
+      refresh_token: process.env.GOOGLE_REFRESH_TOKEN!.trim(),
+      grant_type: "refresh_token",
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Google OAuth refresh error (${res.status}): ${errText}`);
+  }
+
+  const data = (await res.json()) as { access_token: string; expires_in: number };
+  cachedToken = {
+    token: data.access_token,
+    expiresAt: Date.now() + data.expires_in * 1000,
+  };
+  return cachedToken.token;
 }
 
 async function getServiceAccountToken(): Promise<string> {
@@ -57,7 +100,7 @@ async function getServiceAccountToken(): Promise<string> {
   const claim = base64UrlEncode(
     JSON.stringify({
       iss: sa.client_email,
-      scope: "https://www.googleapis.com/auth/drive.readonly",
+      scope: "https://www.googleapis.com/auth/drive",
       aud: "https://oauth2.googleapis.com/token",
       exp: now + 3600,
       iat: now,
@@ -90,19 +133,31 @@ async function getServiceAccountToken(): Promise<string> {
   return cachedToken.token;
 }
 
+export async function getGDriveAccessToken(): Promise<string | null> {
+  if (
+    process.env.GOOGLE_CLIENT_ID &&
+    process.env.GOOGLE_CLIENT_SECRET &&
+    process.env.GOOGLE_REFRESH_TOKEN
+  ) {
+    return getOAuthRefreshAccessToken();
+  }
+  if (process.env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim()) {
+    return getServiceAccountToken();
+  }
+  return null;
+}
+
 export async function gdriveFetch(
   url: string,
   init?: RequestInit
 ): Promise<Response> {
   const apiKey = process.env.GOOGLE_DRIVE_API_KEY?.trim();
-  const hasSA = Boolean(process.env.GOOGLE_SERVICE_ACCOUNT_JSON?.trim());
-
   const headers = new Headers(init?.headers);
   let targetUrl = url;
 
-  if (hasSA) {
-    const token = await getServiceAccountToken();
-    headers.set("Authorization", `Bearer ${token}`);
+  const accessToken = await getGDriveAccessToken();
+  if (accessToken) {
+    headers.set("Authorization", `Bearer ${accessToken}`);
   } else if (apiKey) {
     const sep = targetUrl.includes("?") ? "&" : "?";
     targetUrl = `${targetUrl}${sep}key=${encodeURIComponent(apiKey)}`;

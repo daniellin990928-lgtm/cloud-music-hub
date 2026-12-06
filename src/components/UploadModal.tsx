@@ -17,6 +17,7 @@ import { Track } from "@/lib/types";
 interface StagedItem {
   localId: string;
   file: File;
+  pairedLrcText?: string;
   meta: ExtractedAudioMetadata;
   coverPreviewUrl?: string;
   progress: number;
@@ -26,10 +27,12 @@ interface StagedItem {
 
 interface UploadModalProps {
   open: boolean;
-  storageMode: "r2" | "local";
+  storageMode: "r2" | "local" | "gdrive";
+  gdriveCanUpload?: boolean;
   adminPassword: string;
   onClose: () => void;
   onUploaded: (tracks: Track[]) => void;
+  onGDriveRefresh?: () => void;
   onNeedAuth: () => void;
 }
 
@@ -73,9 +76,11 @@ function uploadWithProgress(
 export function UploadModal({
   open,
   storageMode,
+  gdriveCanUpload = false,
   adminPassword,
   onClose,
   onUploaded,
+  onGDriveRefresh,
   onNeedAuth,
 }: UploadModalProps) {
   const [items, setItems] = useState<StagedItem[]>([]);
@@ -115,6 +120,7 @@ export function UploadModal({
       parsedItems.push({
         localId: crypto.randomUUID(),
         file,
+        pairedLrcText: pairedLrc,
         meta,
         coverPreviewUrl,
         progress: 0,
@@ -160,9 +166,78 @@ export function UploadModal({
       );
 
       try {
-        const trackId = crypto.randomUUID();
         const audioContentType = item.file.type || "application/octet-stream";
 
+        if (storageMode === "gdrive") {
+          const initRes = await fetch("/api/gdrive/upload/init", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              ...(adminPassword ? { "x-admin-password": adminPassword } : {}),
+            },
+            body: JSON.stringify({
+              filename: item.file.name,
+              mimeType: audioContentType,
+              fileSize: item.file.size,
+            }),
+          });
+
+          if (initRes.status === 401) {
+            onNeedAuth();
+            throw new Error("需要管理密碼");
+          }
+          if (!initRes.ok) {
+            const errData = await initRes.json().catch(() => ({}));
+            throw new Error(errData.error || "初始化 Google Drive 上傳失敗");
+          }
+
+          const { uploadUrl } = await initRes.json();
+          await uploadWithProgress(
+            uploadUrl,
+            item.file,
+            audioContentType,
+            adminPassword,
+            false,
+            (pct) => {
+              setItems((prev) =>
+                prev.map((x) =>
+                  x.localId === item.localId ? { ...x, progress: pct } : x
+                )
+              );
+            }
+          );
+
+          // Also upload paired .lrc if user dropped one
+          if (item.pairedLrcText) {
+            const lrcName = `${item.file.name.replace(/\.[^/.]+$/, "")}.lrc`;
+            const lrcBlob = new Blob([item.pairedLrcText], { type: "text/plain;charset=utf-8" });
+            const lrcInitRes = await fetch("/api/gdrive/upload/init", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                ...(adminPassword ? { "x-admin-password": adminPassword } : {}),
+              },
+              body: JSON.stringify({
+                filename: lrcName,
+                mimeType: "text/plain",
+                fileSize: lrcBlob.size,
+              }),
+            });
+            if (lrcInitRes.ok) {
+              const { uploadUrl: lrcUploadUrl } = await lrcInitRes.json();
+              await uploadWithProgress(lrcUploadUrl, lrcBlob, "text/plain", adminPassword, false, () => {});
+            }
+          }
+
+          setItems((prev) =>
+            prev.map((x) =>
+              x.localId === item.localId ? { ...x, status: "done", progress: 100 } : x
+            )
+          );
+          continue;
+        }
+
+        const trackId = crypto.randomUUID();
         const presignRes = await fetch("/api/upload/presign", {
           method: "POST",
           headers: {
@@ -257,7 +332,9 @@ export function UploadModal({
       }
     }
 
-    if (completedTracks.length > 0) {
+    if (storageMode === "gdrive") {
+      onGDriveRefresh?.();
+    } else if (completedTracks.length > 0) {
       const saveRes = await fetch("/api/tracks", {
         method: "POST",
         headers: {
@@ -415,11 +492,24 @@ export function UploadModal({
           </div>
         )}
 
+        {storageMode === "gdrive" && !gdriveCanUpload && (
+          <div className="error-banner">
+            目前僅設定唯讀 API Key。若要從網頁直接上傳到 Google Drive，請在 Vercel 環境變數補上{" "}
+            <code>GOOGLE_CLIENT_ID</code>、<code>GOOGLE_CLIENT_SECRET</code> 與{" "}
+            <code>GOOGLE_REFRESH_TOKEN</code>（步驟見 README）。
+          </div>
+        )}
+
         <div className="modal-footer">
           <div className="storage-pill">
             <FileAudio size={14} />
             <span>
-              儲存目標：{storageMode === "r2" ? "Cloudflare R2 雲端" : "本機測試目錄"}
+              儲存目標：
+              {storageMode === "gdrive"
+                ? "Google Drive 雲端硬碟"
+                : storageMode === "r2"
+                ? "Cloudflare R2 雲端"
+                : "本機測試目錄"}
             </span>
           </div>
           <div className="modal-footer-btns">
@@ -430,7 +520,11 @@ export function UploadModal({
               type="button"
               className="primary-btn"
               onClick={handleStartUpload}
-              disabled={uploading || readyCount === 0}
+              disabled={
+                uploading ||
+                readyCount === 0 ||
+                (storageMode === "gdrive" && !gdriveCanUpload)
+              }
             >
               <Music size={16} />
               <span>

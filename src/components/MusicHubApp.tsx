@@ -30,6 +30,7 @@ export function MusicHubApp() {
   const [tracks, setTracks] = useState<Track[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [storageMode, setStorageMode] = useState<"r2" | "local" | "gdrive">("local");
+  const [gdriveCanUpload, setGdriveCanUpload] = useState(false);
   const [adminProtected, setAdminProtected] = useState(false);
   const [adminPassword, setAdminPassword] = useState("");
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -81,6 +82,7 @@ export function MusicHubApp() {
         setTracks(merged);
         setPlaylists(data.playlists || []);
         setStorageMode(data.storageMode || "local");
+        setGdriveCanUpload(Boolean(data.gdriveCanUpload));
         setAdminProtected(Boolean(data.adminProtected));
       })
       .catch((err) => console.error("Failed to load library:", err))
@@ -558,26 +560,25 @@ export function MusicHubApp() {
         </nav>
 
         <div className="sidebar-footer">
-          {storageMode === "gdrive" ? (
+          <button
+            type="button"
+            className="primary-btn full-width"
+            onClick={() => setUploadOpen(true)}
+          >
+            <Upload size={16} />
+            <span>上傳音樂</span>
+          </button>
+          {storageMode === "gdrive" && (
             <button
               type="button"
-              className="primary-btn full-width"
+              className="secondary-btn full-width"
               onClick={fetchLibrary}
             >
-              <RefreshCw size={16} />
+              <RefreshCw size={15} />
               <span>重新掃描雲端硬碟</span>
             </button>
-          ) : (
-            <button
-              type="button"
-              className="primary-btn full-width"
-              onClick={() => setUploadOpen(true)}
-            >
-              <Upload size={16} />
-              <span>上傳音樂</span>
-            </button>
           )}
-          {adminProtected && storageMode !== "gdrive" && (
+          {adminProtected && (
             <button
               type="button"
               className="ghost-btn full-width"
@@ -603,26 +604,25 @@ export function MusicHubApp() {
             />
           </div>
 
-          <div className="mobile-actions">
-            {storageMode === "gdrive" ? (
+          <div className="mobile-actions" style={{ gap: 8 }}>
+            {storageMode === "gdrive" && (
               <button
                 type="button"
-                className="primary-btn"
+                className="secondary-btn"
                 onClick={fetchLibrary}
+                aria-label="重新掃描"
               >
                 <RefreshCw size={16} />
-                <span>同步</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="primary-btn"
-                onClick={() => setUploadOpen(true)}
-              >
-                <Upload size={16} />
-                <span>上傳</span>
               </button>
             )}
+            <button
+              type="button"
+              className="primary-btn"
+              onClick={() => setUploadOpen(true)}
+            >
+              <Upload size={16} />
+              <span>上傳</span>
+            </button>
           </div>
         </header>
 
@@ -941,10 +941,12 @@ export function MusicHubApp() {
       {/* Modals */}
       <UploadModal
         open={uploadOpen}
-        storageMode={storageMode === "r2" ? "r2" : "local"}
+        storageMode={storageMode}
+        gdriveCanUpload={gdriveCanUpload}
         adminPassword={adminPassword}
         onClose={() => setUploadOpen(false)}
         onUploaded={(nextTracks) => setTracks(nextTracks)}
+        onGDriveRefresh={fetchLibrary}
         onNeedAuth={() => setAuthModalOpen(true)}
       />
 
