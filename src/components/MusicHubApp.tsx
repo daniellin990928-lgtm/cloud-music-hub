@@ -75,8 +75,6 @@ export function MusicHubApp() {
   // Player state
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const loadedTrackIdRef = useRef<string | null>(null);
-  const blobCacheRef = useRef<Map<string, string>>(new Map());
-  const prebufferAbortRef = useRef<AbortController | null>(null);
   const [bufferedPct, setBufferedPct] = useState(0);
   const [spectralCutoffKhz, setSpectralCutoffKhz] = useState<number | null>(null);
   const [queue, setQueue] = useState<Track[]>([]);
@@ -90,82 +88,34 @@ export function MusicHubApp() {
   const currentTrack =
     currentIndex >= 0 && currentIndex < queue.length ? queue[currentIndex] : null;
 
-  const prebufferTrack = useCallback((track: Track) => {
-    if (blobCacheRef.current.has(track.id)) return;
-    if (prebufferAbortRef.current) {
-      prebufferAbortRef.current.abort();
-    }
-    const controller = new AbortController();
-    prebufferAbortRef.current = controller;
+  const startAudioForTrack = useCallback((track: Track) => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    setLibraryError(null);
+    setBufferedPct(0);
 
-    const url = `/api/stream/${track.id}?fmt=${encodeURIComponent(track.format || "")}`;
-    // Step 1: Warm up the first 1/3 of the file into browser HTTP cache immediately
-    if (track.fileSize && track.fileSize > 1024 * 1024) {
-      const oneThirdEnd = Math.floor(track.fileSize / 3);
-      fetch(url, {
-        headers: { Range: `bytes=0-${oneThirdEnd}` },
-        signal: controller.signal,
-      }).catch(() => {});
+    const streamUrl = `/api/stream/${track.id}?fmt=${encodeURIComponent(track.format || "")}`;
+    if (loadedTrackIdRef.current !== track.id || !audio.src) {
+      loadedTrackIdRef.current = track.id;
+      audio.src = streamUrl;
+      audio.load();
     }
 
-    // Step 2: Background cache full file (for files <= 80 MB) so replays & next tracks are 100% local
-    if (!track.fileSize || track.fileSize <= 80 * 1024 * 1024) {
-      fetch(url, { signal: controller.signal })
-        .then((res) => (res.ok ? res.blob() : null))
-        .then((blob) => {
-          if (!blob || controller.signal.aborted) return;
-          if (blobCacheRef.current.size >= 5) {
-            const oldestKey = blobCacheRef.current.keys().next().value;
-            if (oldestKey) {
-              const oldUrl = blobCacheRef.current.get(oldestKey);
-              if (oldUrl) URL.revokeObjectURL(oldUrl);
-              blobCacheRef.current.delete(oldestKey);
-            }
-          }
-          blobCacheRef.current.set(track.id, URL.createObjectURL(blob));
-        })
-        .catch(() => {});
+    const p = audio.play();
+    if (p && typeof p.catch === "function") {
+      p.catch((err) => {
+        console.warn("Playback failed:", err);
+        setIsPlaying(false);
+        if (err?.name === "NotSupportedError") {
+          setLibraryError(
+            `瀏覽器不支援直接播放此格式 (${track.format})，建議使用 FLAC / MP3 / AAC M4A`
+          );
+        } else if (err?.name !== "AbortError") {
+          setLibraryError("播放失敗，請再點一次播放鍵或檢查網路連線");
+        }
+      });
     }
   }, []);
-
-  const startAudioForTrack = useCallback(
-    (track: Track) => {
-      const audio = audioRef.current;
-      if (!audio) return;
-      setLibraryError(null);
-      setBufferedPct(blobCacheRef.current.has(track.id) ? 100 : 0);
-
-      const cachedBlobUrl = blobCacheRef.current.get(track.id);
-      const streamUrl =
-        cachedBlobUrl ||
-        `/api/stream/${track.id}?fmt=${encodeURIComponent(track.format || "")}`;
-
-      if (loadedTrackIdRef.current !== track.id || !audio.src) {
-        loadedTrackIdRef.current = track.id;
-        audio.src = streamUrl;
-        audio.load();
-      }
-      if (!cachedBlobUrl) {
-        prebufferTrack(track);
-      }
-
-      const p = audio.play();
-      if (p && typeof p.catch === "function") {
-        p.catch((err) => {
-          console.warn("Playback failed:", err);
-          setIsPlaying(false);
-          if (err?.name === "NotSupportedError") {
-            setLibraryError(
-              `瀏覽器不支援直接播放此格式 (${track.format})，建議使用 FLAC / MP3 / AAC M4A`
-            );
-          } else if (err?.name !== "AbortError") {
-            setLibraryError("播放失敗，請再點一次播放鍵或檢查網路連線");
-          }
-        });
-      }
-    },
-    [prebufferTrack]
-  );
 
   const fetchLibrary = useCallback(() => {
     setLoading(true);

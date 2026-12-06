@@ -173,7 +173,8 @@ function releaseGDriveSlot(): void {
 
 export async function gdriveFetch(
   url: string,
-  init?: RequestInit
+  init?: RequestInit,
+  priority = false
 ): Promise<Response> {
   const apiKey = process.env.GOOGLE_DRIVE_API_KEY?.trim();
   const headers = new Headers(init?.headers);
@@ -187,7 +188,9 @@ export async function gdriveFetch(
     targetUrl = `${targetUrl}${sep}key=${encodeURIComponent(apiKey)}`;
   }
 
-  await acquireGDriveSlot();
+  if (!priority) {
+    await acquireGDriveSlot();
+  }
   try {
     let attempt = 0;
     while (true) {
@@ -203,7 +206,9 @@ export async function gdriveFetch(
       return res;
     }
   } finally {
-    releaseGDriveSlot();
+    if (!priority) {
+      releaseGDriveSlot();
+    }
   }
 }
 
@@ -504,7 +509,8 @@ export async function renameGDriveFolder(
 
 export async function fetchGDriveMedia(
   fileId: string,
-  range?: string | null
+  range?: string | null,
+  priority = false
 ): Promise<Response> {
   const headers: Record<string, string> = {};
   if (range) {
@@ -514,6 +520,7 @@ export async function fetchGDriveMedia(
     `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
       fileId
     )}?alt=media&supportsAllDrives=true`,
-    { headers }
+    { headers },
+    priority
   );
 }

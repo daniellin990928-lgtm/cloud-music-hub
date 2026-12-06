@@ -43,7 +43,7 @@ export async function GET(
     if (id.startsWith("gd_")) {
       const fileId = id.slice(3);
       const range = req.headers.get("range");
-      const gdRes = await fetchGDriveMedia(fileId, range);
+      const gdRes = await fetchGDriveMedia(fileId, range, true);
 
       if (!gdRes.ok && gdRes.status !== 206) {
         return NextResponse.json(
