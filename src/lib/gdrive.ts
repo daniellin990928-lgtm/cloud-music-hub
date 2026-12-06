@@ -147,6 +147,30 @@ export async function getGDriveAccessToken(): Promise<string | null> {
   return null;
 }
 
+// Concurrency limiter (max 3 simultaneous Google Drive requests) + 429 backoff
+const MAX_CONCURRENT_GDRIVE = 3;
+let activeGDriveRequests = 0;
+const gdriveQueue: Array<() => void> = [];
+
+function acquireGDriveSlot(): Promise<void> {
+  if (activeGDriveRequests < MAX_CONCURRENT_GDRIVE) {
+    activeGDriveRequests += 1;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    gdriveQueue.push(() => {
+      activeGDriveRequests += 1;
+      resolve();
+    });
+  });
+}
+
+function releaseGDriveSlot(): void {
+  activeGDriveRequests = Math.max(0, activeGDriveRequests - 1);
+  const next = gdriveQueue.shift();
+  if (next) next();
+}
+
 export async function gdriveFetch(
   url: string,
   init?: RequestInit
@@ -163,10 +187,24 @@ export async function gdriveFetch(
     targetUrl = `${targetUrl}${sep}key=${encodeURIComponent(apiKey)}`;
   }
 
-  return fetch(targetUrl, {
-    ...init,
-    headers,
-  });
+  await acquireGDriveSlot();
+  try {
+    let attempt = 0;
+    while (true) {
+      const res = await fetch(targetUrl, {
+        ...init,
+        headers,
+      });
+      if ((res.status === 429 || res.status === 503) && attempt < 2) {
+        attempt += 1;
+        await new Promise((r) => setTimeout(r, 600 * attempt));
+        continue;
+      }
+      return res;
+    }
+  } finally {
+    releaseGDriveSlot();
+  }
 }
 
 async function listFolderChildren(folderId: string): Promise<GDriveFile[]> {

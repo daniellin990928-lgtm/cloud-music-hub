@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { formatDuration } from "@/lib/lyrics";
 import { DriveFolder, Playlist, RepeatMode, Track } from "@/lib/types";
+import { CoverImage } from "./CoverImage";
 import { DynamicIsland } from "./DynamicIsland";
 import { LoginScreen } from "./LoginScreen";
 import { LyricsModal } from "./LyricsModal";
@@ -1297,8 +1298,8 @@ export function MusicHubApp() {
                             idx + 1
                           )}
                         </span>
-                        <img
-                          src={`/api/cover/${track.id}`}
+                        <CoverImage
+                          src={`/api/cover/${track.id}?q=thumb${track.coverKey ? `&ck=${encodeURIComponent(track.coverKey)}` : ""}`}
                           alt={track.album}
                           className="track-cover"
                         />
@@ -1349,12 +1350,10 @@ export function MusicHubApp() {
                     setActiveTab("tracks");
                   }}
                 >
-                  <img
+                  <CoverImage
                     src={`/api/cover/${alb.coverTrackId}?q=thumb`}
                     alt={alb.name}
                     className="archive-cover"
-                    loading="lazy"
-                    decoding="async"
                   />
                   <div className="archive-title">{alb.name}</div>
                   <div className="archive-sub">
@@ -1386,8 +1385,8 @@ export function MusicHubApp() {
                     setActiveTab("tracks");
                   }}
                 >
-                  <img
-                    src={`/api/cover/${art.coverTrackId}`}
+                  <CoverImage
+                    src={`/api/cover/${art.coverTrackId}?q=thumb`}
                     alt={art.name}
                     className="archive-cover round"
                   />
@@ -1436,8 +1435,8 @@ export function MusicHubApp() {
                       }}
                     >
                       {firstId ? (
-                        <img
-                          src={`/api/cover/${firstId}`}
+                        <CoverImage
+                          src={`/api/cover/${firstId}?q=thumb`}
                           alt={pl.name}
                           className="archive-cover"
                         />
@@ -1497,12 +1496,10 @@ export function MusicHubApp() {
                         idx + 1
                       )}
                     </span>
-                    <img
+                    <CoverImage
                       src={`/api/cover/${track.id}?q=thumb${track.coverKey ? `&ck=${encodeURIComponent(track.coverKey)}` : ""}`}
                       alt={track.album}
                       className="track-cover"
-                      loading="lazy"
-                      decoding="async"
                     />
                     <div className="track-titles">
                       <div className="track-name">{track.title}</div>
