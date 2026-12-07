@@ -1,5 +1,5 @@
 import { promises as fs } from "fs";
-import { parseBuffer } from "music-metadata";
+import { parseBuffer, parseWebStream } from "music-metadata";
 import { NextRequest, NextResponse } from "next/server";
 import { verifyAdminRequest } from "@/lib/auth";
 import { fetchGDriveMedia } from "@/lib/gdrive";
@@ -42,7 +42,6 @@ export async function GET(
     if (id.startsWith("gd_")) {
       const fileId = id.slice(3);
       const ck = req.nextUrl.searchParams.get("ck") || "";
-      const quality = req.nextUrl.searchParams.get("q") || "full";
       const fmt = (req.nextUrl.searchParams.get("fmt") || "").toUpperCase();
 
       const mimeHint =
@@ -75,26 +74,44 @@ export async function GET(
         }
       }
 
-      // Range loading with proper mimeType hint for partial buffers:
-      // - List thumbnails (?q=thumb): 512 KB covers almost all MP3/FLAC artwork
-      // - Active player (?q=full): try 512 KB first, then up to 2 MB (plus tail 512 KB for M4A)
-      const ranges =
-        quality === "thumb"
-          ? ["bytes=0-524287"]
-          : ["bytes=0-524287", "bytes=0-2097151", "bytes=-524288"];
+      // Stream-based metadata extraction: stops reading immediately once embedded picture is parsed
+      const streamRes = await fetchGDriveMedia(fileId, "bytes=0-3145727");
+      if ((streamRes.ok || streamRes.status === 206) && streamRes.body) {
+        const respCt = streamRes.headers.get("content-type") || "";
+        const effectiveMime =
+          mimeHint ||
+          (respCt && !respCt.includes("octet-stream") ? respCt : undefined);
+        try {
+          const meta = await parseWebStream(
+            streamRes.body as unknown as Parameters<typeof parseWebStream>[0],
+            effectiveMime ? { mimeType: effectiveMime } : undefined,
+            { skipPostHeaders: true }
+          );
+          streamRes.body.cancel().catch(() => {});
+          const pic = meta.common.picture?.[0];
+          if (pic) {
+            return new NextResponse(Buffer.from(pic.data), {
+              status: 200,
+              headers: {
+                "Content-Type": pic.format || "image/jpeg",
+                "Cache-Control": "private, max-age=2592000, immutable",
+              },
+            });
+          }
+        } catch {
+          streamRes.body.cancel().catch(() => {});
+        }
+      }
 
-      for (const range of ranges) {
-        const gdRes = await fetchGDriveMedia(fileId, range);
-        if (gdRes.ok || gdRes.status === 206) {
-          const arr = new Uint8Array(await gdRes.arrayBuffer());
-          const respCt = gdRes.headers.get("content-type") || "";
-          const effectiveMime =
-            mimeHint ||
-            (respCt && !respCt.includes("octet-stream") ? respCt : undefined);
+      // Tail fallback for M4A files where 'moov' atom is at the end of the file
+      if (fmt === "M4A" || fmt === "AAC" || fmt === "ALAC" || !fmt) {
+        const tailRes = await fetchGDriveMedia(fileId, "bytes=-1048576");
+        if (tailRes.ok || tailRes.status === 206) {
+          const arr = new Uint8Array(await tailRes.arrayBuffer());
           try {
             const meta = await parseBuffer(
               arr,
-              effectiveMime ? { mimeType: effectiveMime } : undefined
+              mimeHint ? { mimeType: mimeHint } : undefined
             );
             const pic = meta.common.picture?.[0];
             if (pic) {
@@ -107,7 +124,7 @@ export async function GET(
               });
             }
           } catch {
-            // partial buffer parse failed, try next range
+            // ignore
           }
         }
       }

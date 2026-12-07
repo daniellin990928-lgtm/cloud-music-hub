@@ -312,36 +312,39 @@ export function MusicHubApp() {
         cache = {};
       }
       if (!cache[currentTrack.id]) {
-        fetch(`/api/gdrive/meta/${fileId}`)
-          .then((r) => (r.ok ? r.json() : null))
-          .then((meta) => {
-            if (!meta) return;
-            const patch: Partial<Track> = {};
-            if (meta.title) patch.title = meta.title;
-            if (meta.artist) patch.artist = meta.artist;
-            if (meta.album) patch.album = meta.album;
-            if (meta.duration) patch.duration = meta.duration;
-            if (meta.sampleRate) patch.sampleRate = meta.sampleRate;
-            if (meta.bitrate) patch.bitrate = meta.bitrate;
-            if (typeof meta.lossless === "boolean") patch.lossless = meta.lossless;
-            if (meta.lyrics && !currentTrack.lyrics) {
-              patch.lyrics = meta.lyrics;
-              patch.hasSyncedLyrics = meta.hasSyncedLyrics;
-            }
-            cache[currentTrack.id] = patch;
-            try {
-              localStorage.setItem("cmh_gd_meta_v1", JSON.stringify(cache));
-            } catch {
-              // ignore storage quota
-            }
-            setTracks((prev) =>
-              prev.map((t) => (t.id === currentTrack.id ? { ...t, ...patch } : t))
-            );
-            setQueue((prev) =>
-              prev.map((t) => (t.id === currentTrack.id ? { ...t, ...patch } : t))
-            );
-          })
-          .catch(() => {});
+        const timer = setTimeout(() => {
+          fetch(`/api/gdrive/meta/${fileId}`)
+            .then((r) => (r.ok ? r.json() : null))
+            .then((meta) => {
+              if (!meta) return;
+              const patch: Partial<Track> = {};
+              if (meta.title) patch.title = meta.title;
+              if (meta.artist) patch.artist = meta.artist;
+              if (meta.album) patch.album = meta.album;
+              if (meta.duration) patch.duration = meta.duration;
+              if (meta.sampleRate) patch.sampleRate = meta.sampleRate;
+              if (meta.bitrate) patch.bitrate = meta.bitrate;
+              if (typeof meta.lossless === "boolean") patch.lossless = meta.lossless;
+              if (meta.lyrics && !currentTrack.lyrics) {
+                patch.lyrics = meta.lyrics;
+                patch.hasSyncedLyrics = meta.hasSyncedLyrics;
+              }
+              cache[currentTrack.id] = patch;
+              try {
+                localStorage.setItem("cmh_gd_meta_v1", JSON.stringify(cache));
+              } catch {
+                // ignore storage quota
+              }
+              setTracks((prev) =>
+                prev.map((t) => (t.id === currentTrack.id ? { ...t, ...patch } : t))
+              );
+              setQueue((prev) =>
+                prev.map((t) => (t.id === currentTrack.id ? { ...t, ...patch } : t))
+              );
+            })
+            .catch(() => {});
+        }, 1800);
+        return () => clearTimeout(timer);
       }
     }
   }, [currentTrack?.id]);
