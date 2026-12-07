@@ -77,6 +77,9 @@ export function MusicHubApp() {
   // Player state
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const loadedTrackIdRef = useRef<string | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const [eqLevels, setEqLevels] = useState<[number, number, number, number] | undefined>(undefined);
   const [bufferedPct, setBufferedPct] = useState(0);
   const [spectralCutoffKhz, setSpectralCutoffKhz] = useState<number | null>(null);
   const [queue, setQueue] = useState<Track[]>([]);
@@ -429,10 +432,63 @@ export function MusicHubApp() {
     };
   }, []);
 
-  // Clear spectral state on track change (native audio playback stays un-hijacked for iOS/mobile reliability)
+  // Real-time audio-reactive EQ bars (skipped on iOS to preserve background lock-screen audio)
   useEffect(() => {
     setSpectralCutoffKhz(null);
   }, [currentTrack?.id]);
+
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || !isPlaying) {
+      setEqLevels(undefined);
+      return;
+    }
+
+    const isIOS =
+      typeof navigator !== "undefined" &&
+      /iPad|iPhone|iPod/.test(navigator.userAgent);
+    if (isIOS) return;
+
+    try {
+      if (!audioCtxRef.current) {
+        const Ctx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext })
+            .webkitAudioContext;
+        if (!Ctx) return;
+        const ctx = new Ctx();
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        analyser.smoothingTimeConstant = 0.65;
+        const source = ctx.createMediaElementSource(audio);
+        source.connect(analyser);
+        analyser.connect(ctx.destination);
+        audioCtxRef.current = ctx;
+        analyserRef.current = analyser;
+      }
+      if (audioCtxRef.current.state === "suspended") {
+        audioCtxRef.current.resume().catch(() => {});
+      }
+    } catch {
+      return;
+    }
+
+    const analyser = analyserRef.current;
+    if (!analyser) return;
+    const bins = new Uint8Array(analyser.frequencyBinCount);
+
+    const timer = setInterval(() => {
+      analyser.getByteFrequencyData(bins);
+      const band = (start: number, end: number) => {
+        let sum = 0;
+        for (let i = start; i < end && i < bins.length; i++) sum += bins[i];
+        return Math.min(1, sum / Math.max(1, end - start) / 200);
+      };
+      setEqLevels([band(1, 5), band(5, 16), band(16, 40), band(40, 80)]);
+    }, 60);
+
+    return () => clearInterval(timer);
+  }, [isPlaying, currentTrack?.id]);
 
   // Update Media Session position state for Dynamic Island progress bar
   useEffect(() => {
@@ -935,6 +991,7 @@ export function MusicHubApp() {
         currentTime={currentTime}
         duration={duration}
         bufferedPct={bufferedPct}
+        eqLevels={eqLevels}
         storageMode={storageMode}
         isFavorite={currentTrack ? favoriteIds.includes(currentTrack.id) : false}
         onToggleFavorite={

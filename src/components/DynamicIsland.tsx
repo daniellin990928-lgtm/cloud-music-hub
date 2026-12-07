@@ -19,6 +19,7 @@ interface DynamicIslandProps {
   currentTime: number;
   duration: number;
   bufferedPct?: number;
+  eqLevels?: [number, number, number, number];
   storageMode: "r2" | "local" | "gdrive";
   isFavorite?: boolean;
   onToggleFavorite?: () => void;
@@ -35,6 +36,7 @@ export function DynamicIsland({
   currentTime,
   duration,
   bufferedPct = 0,
+  eqLevels,
   storageMode,
   isFavorite = false,
   onToggleFavorite,
@@ -103,11 +105,27 @@ export function DynamicIsland({
                 {activeLyricText ? activeLyricText : track.artist}
               </span>
             </div>
-            <div className={`eq-bars ${isPlaying ? "active" : ""}`} aria-hidden="true">
-              <span />
-              <span />
-              <span />
-              <span />
+            <div
+              className={`eq-bars ${isPlaying && !eqLevels ? "active" : ""}`}
+              aria-hidden="true"
+            >
+              {[0, 1, 2, 3].map((idx) => (
+                <span
+                  key={idx}
+                  style={
+                    eqLevels
+                      ? {
+                          height: `${
+                            isPlaying
+                              ? Math.max(3, Math.round(eqLevels[idx] * 15))
+                              : 3
+                          }px`,
+                          transition: "height 70ms linear",
+                        }
+                      : undefined
+                  }
+                />
+              ))}
             </div>
             {onToggleFavorite && (
               <button
