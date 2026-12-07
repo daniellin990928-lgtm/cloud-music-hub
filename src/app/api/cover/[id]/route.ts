@@ -74,8 +74,8 @@ export async function GET(
         }
       }
 
-      // Stream-based metadata extraction: stops reading immediately once embedded picture is parsed
-      const streamRes = await fetchGDriveMedia(fileId, "bytes=0-3145727");
+      // Stream-based metadata extraction: stops reading immediately once embedded picture is parsed (1 MB cap)
+      const streamRes = await fetchGDriveMedia(fileId, "bytes=0-1048575");
       if ((streamRes.ok || streamRes.status === 206) && streamRes.body) {
         const respCt = streamRes.headers.get("content-type") || "";
         const effectiveMime =
@@ -103,37 +103,11 @@ export async function GET(
         }
       }
 
-      // Tail fallback for M4A files where 'moov' atom is at the end of the file
-      if (fmt === "M4A" || fmt === "AAC" || fmt === "ALAC" || !fmt) {
-        const tailRes = await fetchGDriveMedia(fileId, "bytes=-1048576");
-        if (tailRes.ok || tailRes.status === 206) {
-          const arr = new Uint8Array(await tailRes.arrayBuffer());
-          try {
-            const meta = await parseBuffer(
-              arr,
-              mimeHint ? { mimeType: mimeHint } : undefined
-            );
-            const pic = meta.common.picture?.[0];
-            if (pic) {
-              return new NextResponse(Buffer.from(pic.data), {
-                status: 200,
-                headers: {
-                  "Content-Type": pic.format || "image/jpeg",
-                  "Cache-Control": "private, max-age=2592000, immutable",
-                },
-              });
-            }
-          } catch {
-            // ignore
-          }
-        }
-      }
-
       return new NextResponse(FALLBACK_SVG, {
         status: 200,
         headers: {
           "Content-Type": "image/svg+xml",
-          "Cache-Control": "no-store",
+          "Cache-Control": "private, max-age=3600",
         },
       });
     }

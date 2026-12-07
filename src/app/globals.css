@@ -1282,7 +1282,7 @@ button {
   }
 
   .hub-main {
-    padding: 76px 16px 48px;
+    padding: calc(88px + env(safe-area-inset-top)) 16px 48px;
   }
 
   .mobile-actions {
