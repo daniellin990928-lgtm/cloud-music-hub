@@ -1252,7 +1252,7 @@ export function MusicHubApp() {
                           )}
                         </span>
                         <CoverImage
-                          src={`/api/cover/${track.id}?q=thumb&fmt=${encodeURIComponent(track.format)}&sz=${track.fileSize || 0}${track.coverKey ? `&ck=${encodeURIComponent(track.coverKey)}` : ""}`}
+                          src={`/api/cover/${track.id}?q=thumb&v=2&fmt=${encodeURIComponent(track.format)}&sz=${track.fileSize || 0}${track.coverKey ? `&ck=${encodeURIComponent(track.coverKey)}` : ""}`}
                           alt={track.album}
                           className="track-cover"
                         />
@@ -1450,7 +1450,7 @@ export function MusicHubApp() {
                       )}
                     </span>
                     <CoverImage
-                      src={`/api/cover/${track.id}?q=thumb&fmt=${encodeURIComponent(track.format)}&sz=${track.fileSize || 0}${track.coverKey ? `&ck=${encodeURIComponent(track.coverKey)}` : ""}`}
+                      src={`/api/cover/${track.id}?q=thumb&v=2&fmt=${encodeURIComponent(track.format)}&sz=${track.fileSize || 0}${track.coverKey ? `&ck=${encodeURIComponent(track.coverKey)}` : ""}`}
                       alt={track.album}
                       className="track-cover"
                     />

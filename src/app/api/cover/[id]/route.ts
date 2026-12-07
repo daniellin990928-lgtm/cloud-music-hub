@@ -118,8 +118,8 @@ export async function GET(
         }
       }
 
-      // Stream-based metadata extraction: stops reading immediately once embedded picture is parsed (1 MB cap)
-      const streamRes = await fetchGDriveMedia(fileId, "bytes=0-1048575");
+      // Stream-based metadata extraction: stops reading immediately once embedded picture is parsed (6 MB cap)
+      const streamRes = await fetchGDriveMedia(fileId, "bytes=0-6291455");
       if ((streamRes.ok || streamRes.status === 206) && streamRes.body) {
         const respCt = streamRes.headers.get("content-type") || "";
         const effectiveMime =
@@ -147,9 +147,10 @@ export async function GET(
         }
       }
 
-      // Explicit tail Range fallback for M4A files where 'moov'/'covr' is at the end of the file
-      if ((fmt === "M4A" || fmt === "AAC" || fmt === "ALAC" || !fmt) && sz > 1048576) {
-        const start = Math.max(0, sz - 1048576);
+      // Explicit tail Range fallback for M4A files where 'moov'/'covr' is at the end of the file (up to 3 MB)
+      if ((fmt === "M4A" || fmt === "AAC" || fmt === "ALAC" || !fmt) && sz > 0) {
+        const tailBytes = 3145728;
+        const start = Math.max(0, sz - tailBytes);
         const end = sz - 1;
         const tailRes = await fetchGDriveMedia(fileId, `bytes=${start}-${end}`);
         if (tailRes.ok || tailRes.status === 206) {
@@ -171,7 +172,7 @@ export async function GET(
         status: 200,
         headers: {
           "Content-Type": "image/svg+xml",
-          "Cache-Control": "private, max-age=3600",
+          "Cache-Control": "no-store",
         },
       });
     }
