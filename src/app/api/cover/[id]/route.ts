@@ -29,6 +29,49 @@ const FALLBACK_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 4
   <circle cx="200" cy="200" r="22" fill="#f59e0b" fill-opacity="0.85"/>
 </svg>`;
 
+function extractMp4Covr(buf: Uint8Array): { data: Buffer; contentType: string } | null {
+  // Search for 'covr' (0x63 0x6f 0x76 0x72) followed by 'data' (0x64 0x61 0x74 0x61)
+  for (let i = 4; i < buf.length - 24; i++) {
+    if (
+      buf[i] === 0x63 &&
+      buf[i + 1] === 0x6f &&
+      buf[i + 2] === 0x76 &&
+      buf[i + 3] === 0x72
+    ) {
+      // Check child box at i + 8 for 'data'
+      const dataTagIdx = i + 8;
+      if (
+        dataTagIdx + 12 < buf.length &&
+        buf[dataTagIdx] === 0x64 &&
+        buf[dataTagIdx + 1] === 0x61 &&
+        buf[dataTagIdx + 2] === 0x74 &&
+        buf[dataTagIdx + 3] === 0x61
+      ) {
+        const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+        const dataBoxSize = view.getUint32(dataTagIdx - 4, false);
+        const imgStart = dataTagIdx + 12;
+        const imgLen = dataBoxSize - 16;
+        if (imgLen > 64 && imgStart + imgLen <= buf.length) {
+          const imgBytes = buf.subarray(imgStart, imgStart + imgLen);
+          const isPng =
+            imgBytes[0] === 0x89 &&
+            imgBytes[1] === 0x50 &&
+            imgBytes[2] === 0x4e &&
+            imgBytes[3] === 0x47;
+          const isJpg = imgBytes[0] === 0xff && imgBytes[1] === 0xd8;
+          if (isPng || isJpg) {
+            return {
+              data: Buffer.from(imgBytes),
+              contentType: isPng ? "image/png" : "image/jpeg",
+            };
+          }
+        }
+      }
+    }
+  }
+  return null;
+}
+
 export async function GET(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
@@ -43,6 +86,7 @@ export async function GET(
       const fileId = id.slice(3);
       const ck = req.nextUrl.searchParams.get("ck") || "";
       const fmt = (req.nextUrl.searchParams.get("fmt") || "").toUpperCase();
+      const sz = Number(req.nextUrl.searchParams.get("sz") || "0");
 
       const mimeHint =
         fmt === "FLAC"
@@ -100,6 +144,26 @@ export async function GET(
           }
         } catch {
           streamRes.body.cancel().catch(() => {});
+        }
+      }
+
+      // Explicit tail Range fallback for M4A files where 'moov'/'covr' is at the end of the file
+      if ((fmt === "M4A" || fmt === "AAC" || fmt === "ALAC" || !fmt) && sz > 1048576) {
+        const start = Math.max(0, sz - 1048576);
+        const end = sz - 1;
+        const tailRes = await fetchGDriveMedia(fileId, `bytes=${start}-${end}`);
+        if (tailRes.ok || tailRes.status === 206) {
+          const arr = new Uint8Array(await tailRes.arrayBuffer());
+          const extracted = extractMp4Covr(arr);
+          if (extracted) {
+            return new NextResponse(new Uint8Array(extracted.data), {
+              status: 200,
+              headers: {
+                "Content-Type": extracted.contentType,
+                "Cache-Control": "private, max-age=2592000, immutable",
+              },
+            });
+          }
         }
       }
 
