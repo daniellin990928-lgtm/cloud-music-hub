@@ -267,6 +267,7 @@ export async function listGDriveLibrary(): Promise<{
   const rootId = process.env.GOOGLE_DRIVE_FOLDER_ID!.trim();
   const tracks: Track[] = [];
   const folders: DriveFolder[] = [];
+  const cachedCovers = new Map<string, string>(); // audioFileId -> coverFileId
 
   // BFS through folders (max depth 3 to keep scanning fast)
   const queue: Array<{ folderId: string; pathParts: string[] }> = [
@@ -283,6 +284,15 @@ export async function listGDriveLibrary(): Promise<{
 
     for (const file of children) {
       if (file.mimeType === "application/vnd.google-apps.folder") {
+        // Hidden cover cache folder inside root
+        if (current.pathParts.length === 0 && file.name === ".cmh-covers") {
+          const coverChildren = await listFolderChildren(file.id);
+          for (const cf of coverChildren) {
+            const audioId = cf.name.replace(/\.[^/.]+$/, "");
+            if (audioId) cachedCovers.set(audioId, cf.id);
+          }
+          continue;
+        }
         const nextParts = [...current.pathParts, file.name];
         folders.push({
           id: file.id,
@@ -334,6 +344,7 @@ export async function listGDriveLibrary(): Promise<{
       const base = getBaseName(audio.name);
       const pairedLrc = lrcMap.get(base);
 
+      const cachedCoverId = cachedCovers.get(audio.id);
       tracks.push({
         id: `gd_${audio.id}`,
         title: cleanTitle(audio.name) || audio.name,
@@ -344,7 +355,9 @@ export async function listGDriveLibrary(): Promise<{
         fileSize: audio.size ? parseInt(audio.size, 10) : 0,
         lossless: ext === "FLAC" || ext === "WAV" || ext === "ALAC" || ext === "AIFF",
         audioKey: `gdrive://${audio.id}`,
-        coverKey: folderCoverFile
+        coverKey: cachedCoverId
+          ? `gdrive://${cachedCoverId}`
+          : folderCoverFile
           ? `gdrive://${folderCoverFile.id}`
           : `gdrive-embedded://${audio.id}`,
         folderPath: current.pathParts.join("/"),
@@ -505,6 +518,44 @@ export async function renameGDriveFolder(
     const text = await res.text();
     throw new Error(`重新命名失敗 (${res.status}): ${text}`);
   }
+}
+
+export async function saveGDriveCoverCache(
+  audioFileId: string,
+  imageBuffer: Buffer,
+  contentType: string
+): Promise<void> {
+  if (!canGDriveUpload()) return;
+  const token = await getGDriveAccessToken();
+  if (!token) return;
+
+  const coversFolderId = await ensureGDriveFolderPath(".cmh-covers");
+  const ext = contentType.includes("png") ? "png" : "jpg";
+  const filename = `${audioFileId}.${ext}`;
+
+  const boundary = "cmh_cover_cache_boundary";
+  const metaPart = JSON.stringify({
+    name: filename,
+    parents: [coversFolderId],
+  });
+  const headerPart = Buffer.from(
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metaPart}\r\n--${boundary}\r\nContent-Type: ${contentType}\r\n\r\n`,
+    "utf-8"
+  );
+  const footerPart = Buffer.from(`\r\n--${boundary}--`, "utf-8");
+  const body = Buffer.concat([headerPart, imageBuffer, footerPart]);
+
+  await fetch(
+    "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true",
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": `multipart/related; boundary=${boundary}`,
+      },
+      body,
+    }
+  );
 }
 
 export async function fetchGDriveMedia(

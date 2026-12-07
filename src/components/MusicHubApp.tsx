@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { parseBlob } from "music-metadata";
 import { startRegistration } from "@simplewebauthn/browser";
 import {
   ChevronRight,
@@ -57,6 +58,7 @@ export function MusicHubApp() {
   const [authDraft, setAuthDraft] = useState("");
   const [loading, setLoading] = useState(true);
   const [libraryError, setLibraryError] = useState<string | null>(null);
+  const [cacheProgress, setCacheProgress] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>("tracks");
   const [currentFolderPath, setCurrentFolderPath] = useState("");
@@ -823,6 +825,57 @@ export function MusicHubApp() {
     setCurrentIndex(-1);
   };
 
+  const handleCacheAllCovers = async () => {
+    if (cacheProgress) return;
+    const targets = tracks.filter(
+      (t) => t.id.startsWith("gd_") && !t.coverKey?.startsWith("gdrive://")
+    );
+    if (targets.length === 0) {
+      alert("所有歌曲的封面都已經快取完成！");
+      return;
+    }
+    let cachedOk = 0;
+    for (let i = 0; i < targets.length; i++) {
+      const t = targets[i];
+      setCacheProgress(`建立封面快取 ${i + 1}/${targets.length}...`);
+      try {
+        const res = await fetch(`/api/stream/${t.id}?fmt=${encodeURIComponent(t.format || "")}`);
+        if (!res.ok) continue;
+        const blob = await res.blob();
+        const meta = await parseBlob(blob);
+        const pic = meta.common.picture?.[0];
+        if (!pic) continue;
+
+        const mime = pic.format || "image/jpeg";
+        const ext = mime.includes("png") ? "png" : "jpg";
+        const fileId = t.id.slice(3);
+        const initRes = await fetch("/api/gdrive/upload/init", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            filename: `${fileId}.${ext}`,
+            mimeType: mime,
+            fileSize: pic.data.byteLength,
+            folderPath: ".cmh-covers",
+          }),
+        });
+        if (!initRes.ok) continue;
+        const { uploadUrl } = await initRes.json();
+        const putRes = await fetch(uploadUrl, {
+          method: "PUT",
+          headers: { "Content-Type": mime },
+          body: new Blob([new Uint8Array(pic.data)], { type: mime }),
+        });
+        if (putRes.ok) cachedOk += 1;
+      } catch {
+        // skip individual track error
+      }
+    }
+    setCacheProgress(null);
+    alert(`封面快取建立完成！共成功快取 ${cachedOk} 首歌曲封面。`);
+    fetchLibrary();
+  };
+
   if (authChecking) {
     return (
       <div className="login-page">
@@ -987,14 +1040,27 @@ export function MusicHubApp() {
             <span>上傳音樂</span>
           </button>
           {storageMode === "gdrive" && (
-            <button
-              type="button"
-              className="secondary-btn full-width"
-              onClick={fetchLibrary}
-            >
-              <RefreshCw size={15} />
-              <span>重新掃描雲端硬碟</span>
-            </button>
+            <>
+              <button
+                type="button"
+                className="secondary-btn full-width"
+                onClick={fetchLibrary}
+              >
+                <RefreshCw size={15} />
+                <span>重新掃描雲端硬碟</span>
+              </button>
+              {gdriveCanUpload && (
+                <button
+                  type="button"
+                  className="secondary-btn full-width"
+                  onClick={handleCacheAllCovers}
+                  disabled={Boolean(cacheProgress)}
+                >
+                  <Sparkles size={15} />
+                  <span>{cacheProgress || "快取全部封面"}</span>
+                </button>
+              )}
+            </>
           )}
           <button
             type="button"
@@ -1032,14 +1098,28 @@ export function MusicHubApp() {
 
           <div className="mobile-actions" style={{ gap: 8 }}>
             {storageMode === "gdrive" && (
-              <button
-                type="button"
-                className="secondary-btn"
-                onClick={fetchLibrary}
-                aria-label="重新掃描"
-              >
-                <RefreshCw size={16} />
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="secondary-btn"
+                  onClick={fetchLibrary}
+                  aria-label="重新掃描"
+                >
+                  <RefreshCw size={16} />
+                </button>
+                {gdriveCanUpload && (
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    onClick={handleCacheAllCovers}
+                    disabled={Boolean(cacheProgress)}
+                    aria-label="快取全部封面"
+                    title={cacheProgress || "快取全部封面"}
+                  >
+                    <Sparkles size={16} className={cacheProgress ? "spin" : ""} />
+                  </button>
+                )}
+              </>
             )}
             <button
               type="button"

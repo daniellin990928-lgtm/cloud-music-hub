@@ -2,7 +2,7 @@ import { promises as fs } from "fs";
 import { parseBuffer, parseWebStream } from "music-metadata";
 import { NextRequest, NextResponse } from "next/server";
 import { verifyAdminRequest } from "@/lib/auth";
-import { fetchGDriveMedia } from "@/lib/gdrive";
+import { fetchGDriveMedia, saveGDriveCoverCache } from "@/lib/gdrive";
 import {
   createPresignedDownloadUrl,
   getLocalFilePath,
@@ -134,10 +134,13 @@ export async function GET(
           streamRes.body.cancel().catch(() => {});
           const pic = meta.common.picture?.[0];
           if (pic) {
-            return new NextResponse(Buffer.from(pic.data), {
+            const picBuf = Buffer.from(pic.data);
+            const picCt = pic.format || "image/jpeg";
+            saveGDriveCoverCache(fileId, picBuf, picCt).catch(() => {});
+            return new NextResponse(picBuf, {
               status: 200,
               headers: {
-                "Content-Type": pic.format || "image/jpeg",
+                "Content-Type": picCt,
                 "Cache-Control": "private, max-age=2592000, immutable",
               },
             });
@@ -157,6 +160,7 @@ export async function GET(
           const arr = new Uint8Array(await tailRes.arrayBuffer());
           const extracted = extractMp4Covr(arr);
           if (extracted) {
+            saveGDriveCoverCache(fileId, extracted.data, extracted.contentType).catch(() => {});
             return new NextResponse(new Uint8Array(extracted.data), {
               status: 200,
               headers: {

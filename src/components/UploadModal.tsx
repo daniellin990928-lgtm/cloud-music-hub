@@ -64,7 +64,7 @@ function uploadWithProgress(
   adminPassword: string,
   isLocal: boolean,
   onProgress: (pct: number) => void
-): Promise<void> {
+): Promise<string> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", url, true);
@@ -80,7 +80,7 @@ function uploadWithProgress(
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
         onProgress(100);
-        resolve();
+        resolve(xhr.responseText || "");
       } else {
         reject(new Error(`上傳失敗 (${xhr.status})`));
       }
@@ -264,7 +264,7 @@ export function UploadModal({
           }
 
           const { uploadUrl } = await initRes.json();
-          await uploadWithProgress(
+          const uploadRespText = await uploadWithProgress(
             uploadUrl,
             item.file,
             audioContentType,
@@ -278,6 +278,42 @@ export function UploadModal({
               );
             }
           );
+
+          // Automatically cache extracted cover into .cmh-covers/<fileId>.jpg
+          if (item.meta.coverBlob && item.meta.coverMimeType) {
+            try {
+              const uploadedJson = JSON.parse(uploadRespText || "{}") as { id?: string };
+              if (uploadedJson.id) {
+                const ext = item.meta.coverMimeType.includes("png") ? "png" : "jpg";
+                const covInitRes = await fetch("/api/gdrive/upload/init", {
+                  method: "POST",
+                  headers: {
+                    "Content-Type": "application/json",
+                    ...(adminPassword ? { "x-admin-password": adminPassword } : {}),
+                  },
+                  body: JSON.stringify({
+                    filename: `${uploadedJson.id}.${ext}`,
+                    mimeType: item.meta.coverMimeType,
+                    fileSize: item.meta.coverBlob.size,
+                    folderPath: ".cmh-covers",
+                  }),
+                });
+                if (covInitRes.ok) {
+                  const { uploadUrl: covUploadUrl } = await covInitRes.json();
+                  await uploadWithProgress(
+                    covUploadUrl,
+                    item.meta.coverBlob,
+                    item.meta.coverMimeType,
+                    adminPassword,
+                    false,
+                    () => {}
+                  );
+                }
+              }
+            } catch {
+              // best-effort cover cache
+            }
+          }
 
           if (item.pairedLrcText) {
             const lrcName = `${item.file.name.replace(/\.[^/.]+$/, "")}.lrc`;
