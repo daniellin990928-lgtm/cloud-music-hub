@@ -17,7 +17,9 @@ import {
   Upload,
 } from "lucide-react";
 import { formatDuration, getActiveLyricIndex, parseLyrics } from "@/lib/lyrics";
+import { getCoverUrl } from "@/lib/media-urls";
 import { RepeatMode, Track } from "@/lib/types";
+import { useCachedCoverUrl } from "./CoverImage";
 
 interface LyricsModalProps {
   open: boolean;
@@ -67,6 +69,7 @@ export function LyricsModal({
   const [saving, setSaving] = useState(false);
   const activeLineRef = useRef<HTMLButtonElement | null>(null);
   const touchStartYRef = useRef<number | null>(null);
+  const coverSrc = useCachedCoverUrl(track ? getCoverUrl(track) : null);
 
   useEffect(() => {
     if (track) {
@@ -147,7 +150,7 @@ export function LyricsModal({
     >
       <div
         className="lyrics-backdrop"
-        style={{ backgroundImage: `url(/api/cover/${track.id})` }}
+        style={{ backgroundImage: `url("${coverSrc}")` }}
       />
       <div className="lyrics-scrim" />
 
@@ -194,7 +197,7 @@ export function LyricsModal({
           <div className="lyrics-player-col">
             <div className="lyrics-cover-wrap">
               <img
-                src={`/api/cover/${track.id}`}
+                src={coverSrc}
                 alt={track.album}
                 className="lyrics-cover-img"
               />

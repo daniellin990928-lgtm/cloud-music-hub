@@ -105,6 +105,7 @@ export function UploadModal({
   const [parseStatus, setParseStatus] = useState("");
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [extractZip, setExtractZip] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
 
   if (!open) return null;
@@ -112,12 +113,17 @@ export function UploadModal({
   const handleFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     setParsing(true);
-    setParseStatus("正在掃描與解壓縮檔案...");
+    setParseStatus(
+      storageMode === "gdrive" && !extractZip
+        ? "正在掃描與準備檔案..."
+        : "正在掃描與解壓縮檔案..."
+    );
     setGlobalError(null);
 
     try {
       const lrcMap = new Map<string, string>();
       const audioEntries: Array<{ file: File; folderPath: string }> = [];
+      const parsedItems: StagedItem[] = [];
 
       const rawFiles = Array.from(fileList);
       for (const f of rawFiles) {
@@ -125,6 +131,32 @@ export function UploadModal({
         if (f.name.startsWith("._") || f.name === ".DS_Store") continue;
 
         if (f.name.toLowerCase().endsWith(".zip")) {
+          // Google Drive mode defaults to uploading .zip as-is for zero-extraction remote streaming
+          if (storageMode === "gdrive" && !extractZip) {
+            const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath;
+            const { folderPath, filename } = rel
+              ? splitRelativePath(rel)
+              : { folderPath: "", filename: f.name };
+            const baseName = filename.replace(/\.zip$/i, "");
+            parsedItems.push({
+              localId: crypto.randomUUID(),
+              file: f,
+              folderPath,
+              meta: {
+                title: baseName,
+                artist: "ZIP 專輯包（直接串流播放）",
+                album: baseName,
+                duration: 0,
+                format: "ZIP",
+                lossless: false,
+                hasSyncedLyrics: false,
+              },
+              progress: 0,
+              status: "ready",
+            });
+            continue;
+          }
+
           setParseStatus(`正在解壓縮 ${f.name}...`);
           const zip = await JSZip.loadAsync(f);
           const entries = Object.values(zip.files);
@@ -166,7 +198,6 @@ export function UploadModal({
         }
       }
 
-      const parsedItems: StagedItem[] = [];
       for (let i = 0; i < audioEntries.length; i++) {
         const { file, folderPath } = audioEntries[i];
         setParseStatus(`正在解析標籤 (${i + 1}/${audioEntries.length})：${file.name}`);
@@ -191,7 +222,7 @@ export function UploadModal({
       }
 
       if (parsedItems.length === 0) {
-        setGlobalError("未偵測到支援的音訊檔案（FLAC / M4A / MP3 / WAV / OGG）");
+        setGlobalError("未偵測到支援的音訊檔案（FLAC / M4A / MP3 / WAV / OGG / ZIP）");
       } else {
         setItems((prev) => [...prev, ...parsedItems]);
       }
@@ -237,7 +268,9 @@ export function UploadModal({
       );
 
       try {
-        const audioContentType = item.file.type || "application/octet-stream";
+        const audioContentType = item.file.name.toLowerCase().endsWith(".zip")
+          ? "application/zip"
+          : item.file.type || "application/octet-stream";
 
         if (storageMode === "gdrive") {
           const initRes = await fetch("/api/gdrive/upload/init", {
@@ -478,7 +511,9 @@ export function UploadModal({
           <div>
             <h2>上傳音樂 / ZIP 壓縮檔 / 整個資料夾</h2>
             <p className="modal-subtitle">
-              支援單曲、<strong>.zip 壓縮檔自動解壓</strong>或<strong>整個資料夾</strong>，會保留原有目錄結構並自動配對 <code>.lrc</code> 歌詞
+              {storageMode === "gdrive"
+                ? "Google Drive 模式支援直接上傳 .zip 不解壓串流播放，也支援單曲或整個資料夾（自動配對 .lrc）"
+                : "支援單曲、.zip 壓縮檔自動解壓或整個資料夾，會保留原有目錄結構並自動配對 .lrc 歌詞"}
             </p>
           </div>
           <button type="button" className="icon-close-btn" onClick={onClose} aria-label="關閉">
@@ -528,6 +563,26 @@ export function UploadModal({
               />
             </label>
           </div>
+          {storageMode === "gdrive" && (
+            <label
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 8,
+                fontSize: "0.82rem",
+                color: "var(--text-muted)",
+                marginTop: 8,
+                cursor: "pointer",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={extractZip}
+                onChange={(e) => setExtractZip(e.target.checked)}
+              />
+              <span>解壓縮成個別檔案上傳（較慢；預設保留 .zip 直接串流播放）</span>
+            </label>
+          )}
         </div>
 
         {parsing && (
@@ -589,7 +644,11 @@ export function UploadModal({
                         {item.folderPath}
                       </span>
                     )}
-                    <span>{formatDuration(item.meta.duration)}</span>
+                    {item.meta.format === "ZIP" ? (
+                      <span>免解壓直接索引播放</span>
+                    ) : (
+                      <span>{formatDuration(item.meta.duration)}</span>
+                    )}
                     <span>{(item.file.size / (1024 * 1024)).toFixed(1)} MB</span>
                     {item.meta.lyrics && (
                       <span className="lyric-tag">

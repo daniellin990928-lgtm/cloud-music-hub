@@ -10,10 +10,11 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "請先登入" }, { status: 401 });
   }
   try {
+    const forceRefresh = req.nextUrl.searchParams.get("refresh") === "1";
     const favorites = await readFavorites().catch(() => []);
 
     if (isGDriveConfigured()) {
-      const { tracks, folders } = await listGDriveLibrary();
+      const { tracks, folders } = await listGDriveLibrary(forceRefresh);
       return NextResponse.json({
         tracks,
         folders,

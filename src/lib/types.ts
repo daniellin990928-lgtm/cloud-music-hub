@@ -1,3 +1,19 @@
+export interface ZipTrackSource {
+  zipFileId: string;
+  localHeaderOffset: number;
+  compressionMethod: number; // 0 = STORE, 8 = DEFLATE
+  compressedSize: number;
+  uncompressedSize: number;
+  lrcOffset?: number;
+  lrcMethod?: number;
+  lrcCSize?: number;
+  lrcUSize?: number;
+  coverOffset?: number;
+  coverMethod?: number;
+  coverCSize?: number;
+  coverUSize?: number;
+}
+
 export interface Track {
   id: string;
   title: string;
@@ -16,6 +32,7 @@ export interface Track {
   audioKey: string;
   coverKey?: string;
   folderPath?: string;
+  zipSource?: ZipTrackSource;
   lyrics?: string; // LRC or plain text
   hasSyncedLyrics?: boolean;
   createdAt: string;
@@ -32,6 +49,7 @@ export interface DriveFolder {
   id: string;
   name: string;
   path: string;
+  isZip?: boolean;
 }
 
 export interface LibraryCatalog {

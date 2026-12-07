@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { parseBlob } from "music-metadata";
 import { startRegistration } from "@simplewebauthn/browser";
 import {
   ChevronRight,
@@ -26,14 +25,29 @@ import {
   User,
 } from "lucide-react";
 import { formatDuration } from "@/lib/lyrics";
+import { getCoverUrl, getLyricsUrl, getMetaUrl, getStreamUrl } from "@/lib/media-urls";
 import { DriveFolder, Playlist, RepeatMode, Track } from "@/lib/types";
-import { CoverImage } from "./CoverImage";
+import { CoverImage, pauseCoverQueueFor } from "./CoverImage";
 import { DynamicIsland } from "./DynamicIsland";
 import { LoginScreen } from "./LoginScreen";
 import { LyricsModal } from "./LyricsModal";
 import { UploadModal } from "./UploadModal";
 
 type ActiveTab = "tracks" | "favorites" | "folders" | "albums" | "artists" | "playlists";
+
+const LIB_CACHE_KEY = "cmh_lib_cache_v3";
+const META_CACHE_KEY = "cmh_gd_meta_v1";
+
+function mergeLocalMetaCache(incoming: Track[]): Track[] {
+  try {
+    const cache: Record<string, Partial<Track>> = JSON.parse(
+      localStorage.getItem(META_CACHE_KEY) || "{}"
+    );
+    return incoming.map((t) => (cache[t.id] ? { ...t, ...cache[t.id] } : t));
+  } catch {
+    return incoming;
+  }
+}
 
 export function MusicHubApp() {
   const [tracks, setTracks] = useState<Track[]>([]);
@@ -58,7 +72,6 @@ export function MusicHubApp() {
   const [authDraft, setAuthDraft] = useState("");
   const [loading, setLoading] = useState(true);
   const [libraryError, setLibraryError] = useState<string | null>(null);
-  const [cacheProgress, setCacheProgress] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>("tracks");
   const [currentFolderPath, setCurrentFolderPath] = useState("");
@@ -98,8 +111,9 @@ export function MusicHubApp() {
     if (!audio) return;
     setLibraryError(null);
     setBufferedPct(0);
+    pauseCoverQueueFor(2200);
 
-    const streamUrl = `/api/stream/${track.id}?fmt=${encodeURIComponent(track.format || "")}`;
+    const streamUrl = getStreamUrl(track);
     if (loadedTrackIdRef.current !== track.id || !audio.src) {
       loadedTrackIdRef.current = track.id;
       audio.src = streamUrl;
@@ -122,10 +136,12 @@ export function MusicHubApp() {
     }
   }, []);
 
-  const fetchLibrary = useCallback(() => {
-    setLoading(true);
+  const fetchLibrary = useCallback((forceRefresh = false, silent = false) => {
+    const force = forceRefresh === true;
+    if (!silent) setLoading(true);
     setLibraryError(null);
-    fetch("/api/library")
+    const endpoint = force ? "/api/library?refresh=1" : "/api/library";
+    fetch(endpoint)
       .then(async (res) => {
         if (res.status === 401) {
           setAuthenticated(false);
@@ -141,30 +157,76 @@ export function MusicHubApp() {
       .then((data) => {
         if (!data) return;
         const incoming: Track[] = data.tracks || [];
-        // Merge cached GDrive metadata if available
-        let cache: Record<string, Partial<Track>> = {};
-        try {
-          cache = JSON.parse(localStorage.getItem("cmh_gd_meta_v1") || "{}");
-        } catch {
-          cache = {};
-        }
-        const merged = incoming.map((t) =>
-          cache[t.id] ? { ...t, ...cache[t.id] } : t
-        );
+        const merged = mergeLocalMetaCache(incoming);
+        const nextFolders: DriveFolder[] = data.folders || [];
+        const nextFavs: string[] = data.favorites || [];
+        const nextPlaylists: Playlist[] = data.playlists || [];
+        const nextStorageMode: "r2" | "local" | "gdrive" = data.storageMode || "local";
+        const nextCanUpload = Boolean(data.gdriveCanUpload);
+        const nextAdminProtected = Boolean(data.adminProtected);
+
         setTracks(merged);
-        setFolders(data.folders || []);
-        setFavoriteIds(data.favorites || []);
-        setPlaylists(data.playlists || []);
-        setStorageMode(data.storageMode || "local");
-        setGdriveCanUpload(Boolean(data.gdriveCanUpload));
-        setAdminProtected(Boolean(data.adminProtected));
+        setFolders(nextFolders);
+        setFavoriteIds(nextFavs);
+        setPlaylists(nextPlaylists);
+        setStorageMode(nextStorageMode);
+        setGdriveCanUpload(nextCanUpload);
+        setAdminProtected(nextAdminProtected);
+
+        try {
+          localStorage.setItem(
+            LIB_CACHE_KEY,
+            JSON.stringify({
+              tracks: merged,
+              folders: nextFolders,
+              favorites: nextFavs,
+              playlists: nextPlaylists,
+              storageMode: nextStorageMode,
+              gdriveCanUpload: nextCanUpload,
+              adminProtected: nextAdminProtected,
+              savedAt: Date.now(),
+            })
+          );
+        } catch {
+          // ignore storage quota
+        }
       })
       .catch((err) => {
         console.error("Failed to load library:", err);
-        setLibraryError(err instanceof Error ? err.message : "無法載入音樂庫");
+        if (!silent) {
+          setLibraryError(err instanceof Error ? err.message : "無法載入音樂庫");
+        }
       })
       .finally(() => setLoading(false));
   }, []);
+
+  const startWithStaleCache = useCallback(() => {
+    let hasCached = false;
+    try {
+      const raw = localStorage.getItem(LIB_CACHE_KEY);
+      if (raw) {
+        const cached = JSON.parse(raw);
+        if (Array.isArray(cached.tracks) && cached.tracks.length > 0) {
+          hasCached = true;
+          setTracks(mergeLocalMetaCache(cached.tracks));
+          if (Array.isArray(cached.folders)) setFolders(cached.folders);
+          if (Array.isArray(cached.favorites)) setFavoriteIds(cached.favorites);
+          if (Array.isArray(cached.playlists)) setPlaylists(cached.playlists);
+          if (cached.storageMode) setStorageMode(cached.storageMode);
+          if (typeof cached.gdriveCanUpload === "boolean") {
+            setGdriveCanUpload(cached.gdriveCanUpload);
+          }
+          if (typeof cached.adminProtected === "boolean") {
+            setAdminProtected(cached.adminProtected);
+          }
+          setLoading(false);
+        }
+      }
+    } catch {
+      hasCached = false;
+    }
+    fetchLibrary(false, hasCached);
+  }, [fetchLibrary]);
 
   useEffect(() => {
     const savedPw = sessionStorage.getItem("cmh_admin_pw") || "";
@@ -177,16 +239,16 @@ export function MusicHubApp() {
         setAuthenticated(Boolean(st.authenticated));
         setPasskeyCount(st.passkeyCount || 0);
         if (!st.authEnabled || st.authenticated) {
-          fetchLibrary();
+          startWithStaleCache();
         } else {
           setLoading(false);
         }
       })
       .catch(() => {
-        fetchLibrary();
+        startWithStaleCache();
       })
       .finally(() => setAuthChecking(false));
-  }, [fetchLibrary]);
+  }, [startWithStaleCache]);
 
   const playTrackFromList = useCallback(
     (track: Track, list: Track[]) => {
@@ -212,14 +274,17 @@ export function MusicHubApp() {
       if (nextIdx === currentIndex) {
         nextIdx = (currentIndex + 1) % queue.length;
       }
+      pauseCoverQueueFor(2200);
       setCurrentIndex(nextIdx);
       setIsPlaying(true);
       return;
     }
     if (currentIndex + 1 < queue.length) {
+      pauseCoverQueueFor(2200);
       setCurrentIndex(currentIndex + 1);
       setIsPlaying(true);
     } else if (repeatMode === "all") {
+      pauseCoverQueueFor(2200);
       setCurrentIndex(0);
       setIsPlaying(true);
     } else {
@@ -234,9 +299,11 @@ export function MusicHubApp() {
       return;
     }
     if (currentIndex > 0) {
+      pauseCoverQueueFor(2200);
       setCurrentIndex(currentIndex - 1);
       setIsPlaying(true);
     } else if (repeatMode === "all") {
+      pauseCoverQueueFor(2200);
       setCurrentIndex(queue.length - 1);
       setIsPlaying(true);
     }
@@ -267,58 +334,56 @@ export function MusicHubApp() {
     setCurrentTime(time);
   }, []);
 
-  // Load new track source when currentTrack changes via Next/Prev & enrich GDrive metadata/lyrics
+  // Load new track source when currentTrack changes via Next/Prev & enrich GDrive/ZIP metadata/lyrics
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio || !currentTrack) return;
     if (loadedTrackIdRef.current !== currentTrack.id) {
+      pauseCoverQueueFor(2200);
       loadedTrackIdRef.current = currentTrack.id;
-      audio.src = `/api/stream/${currentTrack.id}?fmt=${encodeURIComponent(currentTrack.format || "")}`;
+      audio.src = getStreamUrl(currentTrack);
       audio.load();
       if (isPlaying) {
         audio.play().catch(() => setIsPlaying(false));
       }
     }
 
-    if (currentTrack.id.startsWith("gd_")) {
-      const fileId = currentTrack.id.slice(3);
+    const lyricsUrl = getLyricsUrl(currentTrack);
+    if (lyricsUrl) {
+      fetch(lyricsUrl)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d?.lyrics) {
+            setTracks((prev) =>
+              prev.map((t) =>
+                t.id === currentTrack.id
+                  ? { ...t, lyrics: d.lyrics, hasSyncedLyrics: d.hasSyncedLyrics }
+                  : t
+              )
+            );
+            setQueue((prev) =>
+              prev.map((t) =>
+                t.id === currentTrack.id
+                  ? { ...t, lyrics: d.lyrics, hasSyncedLyrics: d.hasSyncedLyrics }
+                  : t
+              )
+            );
+          }
+        })
+        .catch(() => {});
+    }
 
-      // Load paired .lrc from Google Drive if needed
-      if (currentTrack.lyrics?.startsWith("__GDRIVE_LRC__:")) {
-        const lrcId = currentTrack.lyrics.replace("__GDRIVE_LRC__:", "");
-        fetch(`/api/gdrive/lyrics/${lrcId}`)
-          .then((r) => (r.ok ? r.json() : null))
-          .then((d) => {
-            if (d?.lyrics) {
-              setTracks((prev) =>
-                prev.map((t) =>
-                  t.id === currentTrack.id
-                    ? { ...t, lyrics: d.lyrics, hasSyncedLyrics: d.hasSyncedLyrics }
-                    : t
-                )
-              );
-              setQueue((prev) =>
-                prev.map((t) =>
-                  t.id === currentTrack.id
-                    ? { ...t, lyrics: d.lyrics, hasSyncedLyrics: d.hasSyncedLyrics }
-                    : t
-                )
-              );
-            }
-          })
-          .catch(() => {});
-      }
-
-      // Enrich embedded ID3/Vorbis metadata if not cached yet
+    const metaUrl = getMetaUrl(currentTrack);
+    if (metaUrl) {
       let cache: Record<string, Partial<Track>> = {};
       try {
-        cache = JSON.parse(localStorage.getItem("cmh_gd_meta_v1") || "{}");
+        cache = JSON.parse(localStorage.getItem(META_CACHE_KEY) || "{}");
       } catch {
         cache = {};
       }
       if (!cache[currentTrack.id]) {
         const timer = setTimeout(() => {
-          fetch(`/api/gdrive/meta/${fileId}`)
+          fetch(metaUrl)
             .then((r) => (r.ok ? r.json() : null))
             .then((meta) => {
               if (!meta) return;
@@ -336,7 +401,7 @@ export function MusicHubApp() {
               }
               cache[currentTrack.id] = patch;
               try {
-                localStorage.setItem("cmh_gd_meta_v1", JSON.stringify(cache));
+                localStorage.setItem(META_CACHE_KEY, JSON.stringify(cache));
               } catch {
                 // ignore storage quota
               }
@@ -366,7 +431,7 @@ export function MusicHubApp() {
       album: currentTrack.album,
       artwork: [
         {
-          src: `${origin}/api/cover/${currentTrack.id}`,
+          src: `${origin}${getCoverUrl(currentTrack)}`,
           sizes: "512x512",
           type: "image/png",
         },
@@ -561,7 +626,7 @@ export function MusicHubApp() {
     const prefix = currentFolderPath ? `${currentFolderPath}/` : "";
     const subfolderMap = new Map<
       string,
-      { id?: string; name: string; fullPath: string; count: number }
+      { id?: string; name: string; fullPath: string; count: number; isZip?: boolean }
     >();
     const directTracks: Track[] = [];
 
@@ -575,6 +640,7 @@ export function MusicHubApp() {
             name: f.name,
             fullPath: fp,
             count: 0,
+            isZip: f.isZip,
           });
         }
       }
@@ -658,6 +724,10 @@ export function MusicHubApp() {
   };
 
   const handleDeleteTrack = async (trackId: string) => {
+    if (trackId.startsWith("gdz_")) {
+      alert("此歌曲位於 ZIP 壓縮包內，請前往「資料夾管理」對該 ZIP 壓縮檔進行重新命名或刪除。");
+      return;
+    }
     if (!confirm("確定要從雲端移除這首歌嗎？（Google Drive 將移至垃圾桶）")) return;
     const res = await fetch(`/api/tracks/${trackId}`, {
       method: "DELETE",
@@ -671,6 +741,11 @@ export function MusicHubApp() {
     if (!res.ok) {
       alert(data.error || "刪除失敗");
       return;
+    }
+    try {
+      localStorage.removeItem(LIB_CACHE_KEY);
+    } catch {
+      // ignore storage errors
     }
     if (Array.isArray(data.tracks)) {
       setTracks(data.tracks);
@@ -706,28 +781,47 @@ export function MusicHubApp() {
     }
   };
 
-  const handleRenameFolder = async (folderId: string, currentName: string) => {
-    const nextName = prompt("輸入新的資料夾名稱：", currentName);
-    if (!nextName || !nextName.trim() || nextName.trim() === currentName) return;
+  const handleRenameFolder = async (
+    folderId: string,
+    currentName: string,
+    isZip?: boolean
+  ) => {
+    const nextName = prompt(
+      isZip ? "輸入新的 ZIP 壓縮檔名稱：" : "輸入新的資料夾名稱：",
+      currentName
+    );
+    const trimmed = nextName?.trim();
+    if (!trimmed || trimmed === currentName) return;
+    const finalName =
+      isZip && !trimmed.toLowerCase().endsWith(".zip")
+        ? `${trimmed}.zip`
+        : trimmed;
     try {
       const res = await fetch("/api/gdrive/folder", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ folderId, name: nextName.trim() }),
+        body: JSON.stringify({ folderId, name: finalName }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         alert(data.error || "重新命名失敗");
         return;
       }
-      fetchLibrary();
+      fetchLibrary(true);
     } catch {
       alert("重新命名失敗");
     }
   };
 
-  const handleDeleteFolder = async (folderId: string, folderName: string) => {
-    if (!confirm(`確定要刪除資料夾「${folderName}」及其內部歌曲嗎？（將移至 Google Drive 垃圾桶）`)) {
+  const handleDeleteFolder = async (
+    folderId: string,
+    folderName: string,
+    isZip?: boolean
+  ) => {
+    const msg = isZip
+      ? `確定要刪除 ZIP 壓縮檔「${folderName}」及其內部所有歌曲嗎？（將移至 Google Drive 垃圾桶）`
+      : `確定要刪除資料夾「${folderName}」及其內部歌曲嗎？（將移至 Google Drive 垃圾桶）`;
+    if (!confirm(msg)) {
       return;
     }
     try {
@@ -741,7 +835,7 @@ export function MusicHubApp() {
         alert(data.error || "刪除資料夾失敗");
         return;
       }
-      fetchLibrary();
+      fetchLibrary(true);
     } catch {
       alert("刪除資料夾失敗");
     }
@@ -875,61 +969,15 @@ export function MusicHubApp() {
 
   const handleLogout = async () => {
     await fetch("/api/auth/logout", { method: "POST" });
+    try {
+      localStorage.removeItem(LIB_CACHE_KEY);
+    } catch {
+      // ignore storage errors
+    }
     setAuthenticated(false);
     setTracks([]);
     setQueue([]);
     setCurrentIndex(-1);
-  };
-
-  const handleCacheAllCovers = async () => {
-    if (cacheProgress) return;
-    const targets = tracks.filter(
-      (t) => t.id.startsWith("gd_") && !t.coverKey?.startsWith("gdrive://")
-    );
-    if (targets.length === 0) {
-      alert("所有歌曲的封面都已經快取完成！");
-      return;
-    }
-    let cachedOk = 0;
-    for (let i = 0; i < targets.length; i++) {
-      const t = targets[i];
-      setCacheProgress(`建立封面快取 ${i + 1}/${targets.length}...`);
-      try {
-        const res = await fetch(`/api/stream/${t.id}?fmt=${encodeURIComponent(t.format || "")}`);
-        if (!res.ok) continue;
-        const blob = await res.blob();
-        const meta = await parseBlob(blob);
-        const pic = meta.common.picture?.[0];
-        if (!pic) continue;
-
-        const mime = pic.format || "image/jpeg";
-        const ext = mime.includes("png") ? "png" : "jpg";
-        const fileId = t.id.slice(3);
-        const initRes = await fetch("/api/gdrive/upload/init", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            filename: `${fileId}.${ext}`,
-            mimeType: mime,
-            fileSize: pic.data.byteLength,
-            folderPath: ".cmh-covers",
-          }),
-        });
-        if (!initRes.ok) continue;
-        const { uploadUrl } = await initRes.json();
-        const putRes = await fetch(uploadUrl, {
-          method: "PUT",
-          headers: { "Content-Type": mime },
-          body: new Blob([new Uint8Array(pic.data)], { type: mime }),
-        });
-        if (putRes.ok) cachedOk += 1;
-      } catch {
-        // skip individual track error
-      }
-    }
-    setCacheProgress(null);
-    alert(`封面快取建立完成！共成功快取 ${cachedOk} 首歌曲封面。`);
-    fetchLibrary();
   };
 
   if (authChecking) {
@@ -946,7 +994,7 @@ export function MusicHubApp() {
         passkeyCount={passkeyCount}
         onSuccess={() => {
           setAuthenticated(true);
-          fetchLibrary();
+          startWithStaleCache();
         }}
       />
     );
@@ -1097,27 +1145,14 @@ export function MusicHubApp() {
             <span>上傳音樂</span>
           </button>
           {storageMode === "gdrive" && (
-            <>
-              <button
-                type="button"
-                className="secondary-btn full-width"
-                onClick={fetchLibrary}
-              >
-                <RefreshCw size={15} />
-                <span>重新掃描雲端硬碟</span>
-              </button>
-              {gdriveCanUpload && (
-                <button
-                  type="button"
-                  className="secondary-btn full-width"
-                  onClick={handleCacheAllCovers}
-                  disabled={Boolean(cacheProgress)}
-                >
-                  <Sparkles size={15} />
-                  <span>{cacheProgress || "快取全部封面"}</span>
-                </button>
-              )}
-            </>
+            <button
+              type="button"
+              className="secondary-btn full-width"
+              onClick={() => fetchLibrary(true)}
+            >
+              <RefreshCw size={15} />
+              <span>重新掃描雲端硬碟</span>
+            </button>
           )}
           <button
             type="button"
@@ -1155,28 +1190,14 @@ export function MusicHubApp() {
 
           <div className="mobile-actions" style={{ gap: 8 }}>
             {storageMode === "gdrive" && (
-              <>
-                <button
-                  type="button"
-                  className="secondary-btn"
-                  onClick={fetchLibrary}
-                  aria-label="重新掃描"
-                >
-                  <RefreshCw size={16} />
-                </button>
-                {gdriveCanUpload && (
-                  <button
-                    type="button"
-                    className="secondary-btn"
-                    onClick={handleCacheAllCovers}
-                    disabled={Boolean(cacheProgress)}
-                    aria-label="快取全部封面"
-                    title={cacheProgress || "快取全部封面"}
-                  >
-                    <Sparkles size={16} className={cacheProgress ? "spin" : ""} />
-                  </button>
-                )}
-              </>
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={() => fetchLibrary(true)}
+                aria-label="重新掃描"
+              >
+                <RefreshCw size={16} />
+              </button>
             )}
             <button
               type="button"
@@ -1254,7 +1275,7 @@ export function MusicHubApp() {
         {libraryError && (
           <div className="error-banner" style={{ marginBottom: 16, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
             <span>連線錯誤：{libraryError}</span>
-            <button type="button" className="secondary-btn" onClick={fetchLibrary}>
+            <button type="button" className="secondary-btn" onClick={() => fetchLibrary(true)}>
               重試
             </button>
           </div>
@@ -1326,8 +1347,22 @@ export function MusicHubApp() {
                       style={{ textAlign: "left", width: "100%" }}
                       onClick={() => setCurrentFolderPath(sf.fullPath)}
                     >
-                      <div className="archive-cover placeholder" style={{ color: "var(--accent)" }}>
+                      <div className="archive-cover placeholder" style={{ color: "var(--accent)", position: "relative" }}>
                         <Folder size={42} />
+                        {sf.isZip && (
+                          <span
+                            className="tech-badge"
+                            style={{
+                              position: "absolute",
+                              top: 8,
+                              right: 8,
+                              fontSize: "0.68rem",
+                              padding: "2px 6px",
+                            }}
+                          >
+                            ZIP
+                          </span>
+                        )}
                       </div>
                       <div className="archive-title">{sf.name}</div>
                       <div className="archive-sub">{sf.count} 首歌曲</div>
@@ -1337,18 +1372,18 @@ export function MusicHubApp() {
                         <button
                           type="button"
                           className="row-icon-btn"
-                          onClick={() => handleRenameFolder(sf.id!, sf.name)}
-                          title="重新命名資料夾"
-                          aria-label="重新命名資料夾"
+                          onClick={() => handleRenameFolder(sf.id!, sf.name, sf.isZip)}
+                          title={sf.isZip ? "重新命名 ZIP 壓縮檔" : "重新命名資料夾"}
+                          aria-label={sf.isZip ? "重新命名 ZIP 壓縮檔" : "重新命名資料夾"}
                         >
                           <Edit3 size={14} />
                         </button>
                         <button
                           type="button"
                           className="row-icon-btn danger"
-                          onClick={() => handleDeleteFolder(sf.id!, sf.name)}
-                          title="刪除資料夾"
-                          aria-label="刪除資料夾"
+                          onClick={() => handleDeleteFolder(sf.id!, sf.name, sf.isZip)}
+                          title={sf.isZip ? "刪除 ZIP 壓縮檔" : "刪除資料夾"}
+                          aria-label={sf.isZip ? "刪除 ZIP 壓縮檔" : "刪除資料夾"}
                         >
                           <Trash2 size={14} />
                         </button>
@@ -1389,7 +1424,7 @@ export function MusicHubApp() {
                           )}
                         </span>
                         <CoverImage
-                          src={`/api/cover/${track.id}?q=thumb&v=2&fmt=${encodeURIComponent(track.format)}&sz=${track.fileSize || 0}${track.coverKey ? `&ck=${encodeURIComponent(track.coverKey)}` : ""}`}
+                          src={getCoverUrl(track)}
                           alt={track.album}
                           className="track-cover"
                         />
@@ -1441,7 +1476,7 @@ export function MusicHubApp() {
                   }}
                 >
                   <CoverImage
-                    src={`/api/cover/${alb.coverTrackId}?q=thumb`}
+                    src={getCoverUrl(alb.tracks[0])}
                     alt={alb.name}
                     className="archive-cover"
                   />
@@ -1476,7 +1511,7 @@ export function MusicHubApp() {
                   }}
                 >
                   <CoverImage
-                    src={`/api/cover/${art.coverTrackId}?q=thumb`}
+                    src={getCoverUrl(art.tracks[0])}
                     alt={art.name}
                     className="archive-cover round"
                   />
@@ -1510,6 +1545,9 @@ export function MusicHubApp() {
               <div className="card-grid">
                 {playlists.map((pl) => {
                   const firstId = pl.trackIds[0];
+                  const firstTrack = firstId
+                    ? tracks.find((t) => t.id === firstId)
+                    : undefined;
                   return (
                     <button
                       key={pl.id}
@@ -1526,7 +1564,7 @@ export function MusicHubApp() {
                     >
                       {firstId ? (
                         <CoverImage
-                          src={`/api/cover/${firstId}?q=thumb`}
+                          src={firstTrack ? getCoverUrl(firstTrack) : `/api/cover/${firstId}`}
                           alt={pl.name}
                           className="archive-cover"
                         />
@@ -1587,7 +1625,7 @@ export function MusicHubApp() {
                       )}
                     </span>
                     <CoverImage
-                      src={`/api/cover/${track.id}?q=thumb&v=2&fmt=${encodeURIComponent(track.format)}&sz=${track.fileSize || 0}${track.coverKey ? `&ck=${encodeURIComponent(track.coverKey)}` : ""}`}
+                      src={getCoverUrl(track)}
                       alt={track.album}
                       className="track-cover"
                     />
@@ -1706,7 +1744,7 @@ export function MusicHubApp() {
         adminPassword={adminPassword}
         onClose={() => setUploadOpen(false)}
         onUploaded={(nextTracks) => setTracks(nextTracks)}
-        onGDriveRefresh={fetchLibrary}
+        onGDriveRefresh={() => fetchLibrary(true)}
         onNeedAuth={() => setAuthModalOpen(true)}
       />
 

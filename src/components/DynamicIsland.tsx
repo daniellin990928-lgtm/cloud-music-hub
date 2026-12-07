@@ -11,7 +11,9 @@ import {
   Star,
 } from "lucide-react";
 import { formatDuration, getActiveLyricIndex, parseLyrics } from "@/lib/lyrics";
+import { getCoverUrl } from "@/lib/media-urls";
 import { Track } from "@/lib/types";
+import { useCachedCoverUrl } from "./CoverImage";
 
 interface DynamicIslandProps {
   track: Track | null;
@@ -47,6 +49,7 @@ export function DynamicIsland({
   onOpenLyrics,
 }: DynamicIslandProps) {
   const [expanded, setExpanded] = useState(false);
+  const coverSrc = useCachedCoverUrl(track ? getCoverUrl(track) : null);
 
   const parsedLyrics = useMemo(() => parseLyrics(track?.lyrics), [track?.lyrics]);
   const activeLyricText = useMemo(() => {
@@ -95,7 +98,7 @@ export function DynamicIsland({
             title="點擊展開動態島"
           >
             <img
-              src={`/api/cover/${track.id}`}
+              src={coverSrc}
               alt={track.album}
               className={`island-mini-cover ${isPlaying ? "spinning-slow" : ""}`}
             />
@@ -159,7 +162,7 @@ export function DynamicIsland({
             <div className="island-exp-header">
               <div className="island-exp-meta" onClick={onOpenLyrics}>
                 <img
-                  src={`/api/cover/${track.id}`}
+                  src={coverSrc}
                   alt={track.album}
                   className="island-exp-cover"
                 />
